@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -207,3 +208,50 @@ func (r *Repo) goNetHTTP() bool {
 
 // Abs returns the absolute path of a slash-separated repository path.
 func (r *Repo) Abs(p string) string { return filepath.Join(r.Root, filepath.FromSlash(p)) }
+
+// NpmAppDirs returns the folders whose package.json declares the npm package
+// name, as path prefixes ("" for the repository root, "apps/web/" in a
+// monorepo). In a pnpm, npm, Yarn or Turborepo workspace every app has its
+// own, and checks that look for an app's files must look inside it.
+func (r *Repo) NpmAppDirs(name string) []string {
+	var dirs []string
+	for _, f := range r.Files {
+		if f.Generated || f.Test || path.Base(f.Path) != "package.json" || strings.Contains(f.Path, "node_modules/") {
+			continue
+		}
+		var pj struct {
+			Dependencies, DevDependencies map[string]string
+		}
+		if json.Unmarshal([]byte(f.Text()), &pj) != nil {
+			continue
+		}
+		_, dep := pj.Dependencies[name]
+		_, dev := pj.DevDependencies[name]
+		if !dep && !dev {
+			continue
+		}
+		dir := path.Dir(f.Path)
+		if dir == "." {
+			dir = ""
+		} else {
+			dir += "/"
+		}
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	return dirs
+}
+
+// InApp reports whether the file at p belongs to the app at prefix ("" for
+// the root) and not to a nested app listed in apps.
+func InApp(p, prefix string, apps []string) bool {
+	if !strings.HasPrefix(p, prefix) {
+		return false
+	}
+	for _, o := range apps {
+		if len(o) > len(prefix) && strings.HasPrefix(o, prefix) && strings.HasPrefix(p, o) {
+			return false
+		}
+	}
+	return true
+}

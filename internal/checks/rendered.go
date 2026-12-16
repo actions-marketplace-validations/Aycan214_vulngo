@@ -119,7 +119,7 @@ func (vitalsCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 		return nil, err
 	}
 	runs := []vitalsRun{{url: main.URL}, {url: main.URL, desktop: true}}
-	for _, u := range templatePages(s, 2) {
+	for _, u := range templatePages(s, t.VitalsPages()) {
 		runs = append(runs, vitalsRun{url: u})
 	}
 	sem := make(chan struct{}, measureConcurrency)
@@ -131,7 +131,7 @@ func (vitalsCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			runs[i].page, errs[i] = renderWith(ctx, t, runs[i].url, browser.RenderOptions{Measure: true, Desktop: runs[i].desktop, Screenshot: i < 2 && t.ScreenshotsAllowed(), CPUProfile: i == 0})
+			runs[i].page, errs[i] = measureMedian(ctx, t, runs[i].url, browser.RenderOptions{Measure: true, Desktop: runs[i].desktop, Screenshot: i < 2 && t.ScreenshotsAllowed(), CPUProfile: i == 0})
 		}()
 	}
 	wg.Wait()
@@ -154,6 +154,28 @@ func (vitalsCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 		findings = append(findings, f)
 	}
 	return findings, ctx.Err()
+}
+
+// measureMedian loads a page t.VitalsRuns() times and keeps the median load
+// by LCP, like Lighthouse's median run: one load can be slowed by the network
+// or a cold cache. The first load is the shared (memoized) one.
+func measureMedian(ctx context.Context, t *scanner.Target, u string, opts browser.RenderOptions) (*browser.Page, error) {
+	first, err := renderWith(ctx, t, u, opts)
+	if err != nil || t.VitalsRuns() == 1 {
+		return first, err
+	}
+	pages := []*browser.Page{first}
+	repeat := opts
+	repeat.Screenshot = false
+	for i := 1; i < t.VitalsRuns() && ctx.Err() == nil; i++ {
+		if p, err := browserFor(t).b.Render(ctx, u, repeat); err == nil {
+			pages = append(pages, p)
+		}
+	}
+	slices.SortFunc(pages, func(a, b *browser.Page) int { return int(a.Vitals.LCP - b.Vitals.LCP) })
+	median := *pages[len(pages)/2]
+	median.Screenshot = first.Screenshot
+	return &median, nil
 }
 
 var ruleThirdPartyCPU = scanner.Rule{

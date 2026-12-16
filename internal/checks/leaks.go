@@ -120,12 +120,22 @@ func (leaksCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding
 
 func passwordGETForms(t *scanner.Target, s *site, total int) (scanner.Finding, bool) {
 	var pages, examples []string
+	unsure := true // every form found sits on a JS-framework page without a method
 	for _, sp := range s.pages {
+		// The browser saw JavaScript handle the submit: the form's method
+		// never applies.
+		if sp.rendered != nil && sp.rendered.JSPasswordForms > 0 {
+			continue
+		}
+		framework := nextMarker.MatchString(sp.page.raw) || jsFrameworkPage.MatchString(sp.page.raw)
 		for _, form := range formBlocks(sp.page) {
 			if !strings.Contains(strings.ToLower(form.inner), `type="password"`) && !strings.Contains(strings.ToLower(form.inner), "type=password") && !strings.Contains(strings.ToLower(form.inner), "type='password'") {
 				continue
 			}
 			if m := strings.ToLower(form.attrs["method"]); m == "" || m == "get" {
+				if m == "get" || !framework || sp.rendered != nil {
+					unsure = false
+				}
 				pages = appendOnce(pages, sp.resp.URL)
 				action := form.attrs["action"]
 				if action == "" {
@@ -138,8 +148,17 @@ func passwordGETForms(t *scanner.Target, s *site, total int) (scanner.Finding, b
 	if len(pages) == 0 {
 		return scanner.Finding{}, false
 	}
-	return siteFinding(rulePasswordGET, t, pages, fmt.Sprintf("%s on %s", joinLimited(examples, 3), pageList(pages, total)), ""), true
+	f := siteFinding(rulePasswordGET, t, pages, fmt.Sprintf("%s on %s", joinLimited(examples, 3), pageList(pages, total)), "")
+	if unsure {
+		// React, Vue and Angular forms usually send the data from a submit
+		// handler that HTML can't show; without a browser vulngo can't tell.
+		f.Evidence += "; the page is built with a JavaScript framework, whose submit handler may send the data itself (run with a browser to check)"
+		f = f.Review()
+	}
+	return f, true
 }
+
+var jsFrameworkPage = regexp.MustCompile(`data-reactroot|__reactContainer|id="__next"|data-v-app|ng-version=|data-sveltekit|__nuxt|id="root"></div>|id="app"></div>`)
 
 var formBlockPattern = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form\s*>`)
 

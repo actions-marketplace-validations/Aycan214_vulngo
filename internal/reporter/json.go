@@ -13,7 +13,7 @@ import (
 )
 
 // SchemaVersion versions the JSON report format.
-const SchemaVersion = "1.1.0"
+const SchemaVersion = "1.2.0"
 
 type jsonTool struct {
 	Name    string `json:"name"`
@@ -27,6 +27,8 @@ type jsonSummary struct {
 	Files      int            `json:"files,omitempty"`
 	Suppressed int            `json:"suppressed"`
 	BySeverity map[string]int `json:"by_severity"`
+	// ToVerify counts findings a person should check before changing code.
+	ToVerify int `json:"to_verify"`
 }
 
 type jsonReport struct {
@@ -76,7 +78,7 @@ func RenderJSON(rep *scanner.Report, gate scanner.GateResult) ([]byte, error) {
 		Interrupted:   rep.Interrupted,
 		Authenticated: rep.Authenticated,
 		Baseline:      rep.BaselineApplied,
-		Summary:       jsonSummary{Total: counts.Total(), New: rep.NewCount(), Pages: len(rep.Pages), Files: rep.Files, Suppressed: rep.Suppressed, BySeverity: bySev},
+		Summary:       jsonSummary{Total: counts.Total(), New: rep.NewCount(), Pages: len(rep.Pages), Files: rep.Files, Suppressed: rep.Suppressed, BySeverity: bySev, ToVerify: toVerify(rep)},
 		Pages:         pages,
 		Readiness:     scanner.ComputeReadiness(rep),
 		Gate:          gate,
@@ -122,4 +124,14 @@ func LoadBaseline(path string) (map[string]bool, error) {
 		}
 	}
 	return known, nil
+}
+
+func toVerify(rep *scanner.Report) int {
+	n := 0
+	for _, f := range rep.Findings {
+		if f.NeedsReview() {
+			n++
+		}
+	}
+	return n
 }

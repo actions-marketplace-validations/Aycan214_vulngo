@@ -134,6 +134,8 @@ type codeHit struct {
 	file  *codebase.File
 	line  int
 	match string
+	// review marks a hit vulngo is unsure of: it is reported for review.
+	review bool
 }
 
 // findIn returns matches of re in the comment-free code of files, at most
@@ -234,7 +236,12 @@ func hitFindings(rule scanner.Rule, hits []codeHit, evidence func(codeHit) strin
 			out[len(out)-1].Evidence += fmt.Sprintf(" (+%d more location(s))", countLocations(hits)-limit)
 			break
 		}
-		out = append(out, scanner.NewCodeFinding(rule, h.file.Path, h.line, evidence(h), lineKey(h)))
+		f := scanner.NewCodeFinding(rule, h.file.Path, h.line, evidence(h), lineKey(h))
+		// a pattern in a best-effort language is a signal, not a verdict
+		if h.review || (patternRule(rule.ID) && tierOf(h.file.Lang) == tierBest) {
+			f = f.Review()
+		}
+		out = append(out, f)
 	}
 	return out
 }
@@ -282,7 +289,11 @@ func langList(r *codebase.Repo) string {
 		if i == 5 {
 			break
 		}
-		parts = append(parts, fmt.Sprintf("%s (%d)", e.lang, e.n))
+		if isProgram(e.lang) {
+			parts = append(parts, fmt.Sprintf("%s (%d, %s)", e.lang, e.n, tierOf(e.lang).label()))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s (%d)", e.lang, e.n))
+		}
 	}
 	return orUnknown(strings.Join(parts, ", "))
 }

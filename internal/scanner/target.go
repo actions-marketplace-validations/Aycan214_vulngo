@@ -80,6 +80,10 @@ type Options struct {
 	// MaxPages caps how many same-site HTML pages checks may crawl (default 20;
 	// 1 analyses only the start page).
 	MaxPages int
+	// VitalsRuns is how many times each page is measured for Core Web Vitals;
+	// the median load is reported (default 1). VitalsPages is how many page
+	// templates besides the start page are measured (default 2).
+	VitalsRuns, VitalsPages int
 }
 
 // Response is a fully read HTTP response.
@@ -708,6 +712,18 @@ func (t *Target) BrowserPages() int {
 		return t.MaxPages()
 	}
 	return min(t.opts.BrowserPages, t.MaxPages())
+}
+
+// VitalsRuns is how many times each page is measured (at least 1).
+func (t *Target) VitalsRuns() int { return max(1, t.opts.VitalsRuns) }
+
+// VitalsPages is how many page templates besides the start page are
+// measured.
+func (t *Target) VitalsPages() int {
+	if t.opts.VitalsPages <= 0 {
+		return 2
+	}
+	return t.opts.VitalsPages
 }
 
 // Insecure reports whether certificate verification is off for content.

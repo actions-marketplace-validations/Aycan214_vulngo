@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,7 +110,13 @@ func TestNextAdminGuardsAndPages(t *testing.T) {
 	var got []string
 	for _, f := range byRule(runCode(t, dir, Routes()))["routes.unauthenticated"] {
 		got = append(got, f.URL)
+		// a server page may be guarded by a component vulngo doesn't
+		// follow; a route handler answers the request itself.
+		if wantReview := strings.HasSuffix(f.URL, "page.tsx"); f.NeedsReview() != wantReview {
+			t.Errorf("%s: needs review = %v, want %v", f.URL, f.NeedsReview(), wantReview)
+		}
 	}
+	slices.Sort(got)
 	if want := "src/app/(main)/admin/orders/page.tsx src/app/api/admin/stats/route.ts"; strings.Join(got, " ") != want {
 		t.Errorf("unguarded admin files: got %q, want %q (auth helpers count; pages without data are UI only)", got, want)
 	}

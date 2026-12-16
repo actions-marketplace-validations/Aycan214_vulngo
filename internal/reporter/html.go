@@ -13,7 +13,7 @@ import (
 
 // html/template escapes everything taken from the scanned site, so a hostile
 // target cannot inject script into the report.
-var htmlTmpl = template.Must(template.New("report").Funcs(template.FuncMap{"t": i18n.T, "tf": i18n.Tf}).Parse(htmlTemplate))
+var htmlTmpl = template.Must(template.New("report").Funcs(template.FuncMap{"t": i18n.T, "tf": i18n.Tf, "reviewNote": func() string { return i18n.T(reviewNote) }}).Parse(htmlTemplate))
 
 type htmlSeverity struct {
 	Label string
@@ -156,6 +156,7 @@ const htmlTemplate = `<!DOCTYPE html>
   .title { font-weight:600; }
   .rule { color:var(--muted); font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
   .new { color:var(--brand); font-size:11px; font-weight:700; }
+  .new.verify { color:#b45309; }
   .body { padding:10px 0 4px 0; font-size:14px; }
   .body p { margin:6px 0; }
   .label { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.05em; display:block; }
@@ -241,10 +242,12 @@ const htmlTemplate = `<!DOCTYPE html>
         <span class="title">{{.Title}}</span>
         <span class="rule">{{.RuleID}} · {{.Category.Label}}</span>
         {{if .ShowNew}}<span class="new">{{t "NEW"}}</span>{{end}}
+        {{if .NeedsReview}}<span class="new verify">{{t "VERIFY"}}</span>{{end}}
       </summary>
       <div class="body">
         <p><span class="label">{{t "Location"}}</span><span class="mono">{{.Location}}</span></p>
         {{if .Evidence}}<p><span class="label">{{t "Evidence"}}</span><span class="mono">{{.Evidence}}</span></p>{{end}}
+        {{if .NeedsReview}}<p><span class="label">{{t "Verify first"}}</span>{{reviewNote}}</p>{{end}}
         <p><span class="label">{{t "Why it matters"}}</span>{{.Description}}</p>
         <p><span class="label">{{t "How to fix"}}</span>{{.Remediation}}</p>
         <p class="muted">{{if .CWE}}{{.CWE}}{{end}}{{if .OWASP}} • OWASP {{.OWASP}}{{end}}</p>

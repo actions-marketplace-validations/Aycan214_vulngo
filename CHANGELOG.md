@@ -6,6 +6,103 @@ change flags or report fields.
 
 ## [Unreleased]
 
+## [v0.3.0] — 2026-12-15
+
+### Windows: download and run
+- Releases carry the bare executables (`vulngo_windows_amd64.exe`, ...)
+  next to the archives, under names without the version, so
+  `releases/latest/download/vulngo_windows_amd64.exe` always fetches the
+  newest one.
+- `vulngo install` copies vulngo to `%LOCALAPPDATA%\Programs\vulngo` and
+  adds that folder to the user PATH (no administrator rights); a
+  double-clicked vulngo offers it once. On macOS and Linux it copies to
+  `~/.local/bin`.
+
+### Confidence
+- Every finding now carries a `confidence`: `confirmed` (observed directly),
+  `likely` (a strong code pattern) or `review` (vulngo could not see the
+  whole picture). Findings to review are marked VERIFY in every report, don't
+  fail `--fail-on`, take half the score penalty and don't cap the score, so
+  an agent told to fix the report doesn't rewrite working auth because of a
+  guess. JSON schema 1.2.0 adds `confidence`, `summary.to_verify` and
+  `gate.review`.
+
+### Route protection (field feedback on a Next.js + Express monorepo)
+- Express routes are read as a whole call, so middleware on the lines below
+  the path counts; the project's own middleware (any function that verifies
+  a token or answers 401/403, whatever it is called) is recognised in route
+  arguments and in `router.use(...)`.
+- Next.js: the `middleware.ts` / `proxy.ts` of each app in a monorepo
+  (`apps/web/src/middleware.ts`) is found; a layout guards its pages also
+  through the component it wraps them in (`useAuth`, an auth wrapper, a
+  redirect to the login page); `"use client"` pages are UI and no longer
+  reported.
+- A route with middleware vulngo can't identify, and a server page without
+  a visible guard, are reported for review instead of as certain.
+- Built output (`public/`, `dist/`, `.next/`, `*.min.js`) is not read as
+  route source.
+
+### Monorepos
+- In a pnpm, npm, Yarn or Turborepo workspace each app is checked on its
+  own: the Express error handler and the Next.js `error.tsx` are looked for
+  inside `apps/api` and `apps/web`, findings point at that app's
+  `package.json`, and a shared package that merely depends on `next` is not
+  taken for an app. Hosting config and `next.config.*` are read per app too.
+- Typed Express error handlers (`(err: AppError, req: Request, res:
+  Response, _next: NextFunction)`, `ErrorRequestHandler`) are recognised.
+- A Next.js app with `error.tsx` only in nested segments is reported for
+  review; one under a route group or `[locale]` counts as global.
+
+### Fewer false alarms
+- Secrets: a form attribute (`autoComplete="current-password"`,
+  `id="new-password"`) and a value that refers to another variable
+  (`"$SPACES_KEY"`, `"${KEY}"`, `"$(vault read ...)"`) are not reported.
+- `sessions.jwt-no-expiry` resolves an options variable with a type
+  (`const options: SignOptions = { expiresIn }`) up to 40 lines above, and
+  `options.expiresIn = ...`.
+- `sessions.weak-random` follows the value: a "token" that only seeds an
+  avatar or refreshes a React preview is not reported; one stored, hashed,
+  set as a cookie or sent is; other uses are marked for review. Served
+  bundles (`public/*.js`, `static/*.js`) and minified lines are skipped.
+- JSON-LD (`dangerouslySetInnerHTML` with `JSON.stringify` of structured
+  data) is info, not medium, unless request data reaches it.
+- `errors.stack-exposed` skips stack traces that only reach the client in
+  development (`NODE_ENV === "development"`, `isDev`, `DEBUG`).
+- `leaks.password-get-form`: in browser mode a password form whose submit
+  JavaScript handles (React `onSubmit`, Vue, Angular, an `onsubmit`
+  handler) is not reported; without a browser, a form with no method on a
+  framework page is marked for review. Nothing is submitted.
+- `assets.font-display` skips faces that only point at an installed font
+  (`next/font`'s "Geist Fallback": `src: local(...)`), which download
+  nothing.
+
+### Language support tiers
+- The repository summary prints each language's tier: verified
+  (TypeScript, JavaScript), strong (Python, PHP, Go), best effort (Java,
+  Kotlin, Ruby, C#, Scala; their code-pattern findings are marked for
+  review) or not analysed (Rust, Swift: secrets, dependencies and IaC
+  only). The README lists them.
+
+### Profiles
+- `--profile security|seo|performance|accessibility|privacy|code` focuses a
+  scan and spends the saved time on that area: SEO crawls 100 pages,
+  security, accessibility and privacy 50, performance measures Core Web
+  Vitals three times per page (median load, like Lighthouse) on five page
+  templates. `--max-pages` still wins; `--list-checks` lists the profiles.
+
+### Blind spots
+- Code-first OpenAPI: the live scan finds the spec through API reference
+  pages (Scalar, Swagger UI, Redoc at `/docs`, `/reference`, ...) and more
+  well-known paths; `apispec` says the spec is generated from the code
+  (`@scalar/*`, `swagger-jsdoc`, `tsoa`, `@nestjs/swagger`, FastAPI, ...)
+  instead of "no file".
+- `indexing.analytics-missing`: analytics loaded late (`next/script`
+  `lazyOnload`, GTM on first interaction) counts when its loader or
+  measurement ID is in the page data or the site's own scripts.
+- `legal.server-country`: the country comes from the registrant's address
+  when the registry (ARIN) leaves it out, and cloud networks (DigitalOcean,
+  AWS, Hetzner, ...) get a note that the server can be in any region.
+
 ### Benchmarks
 - `benchmarks/` compares vulngo with gitleaks, osv-scanner, Trivy, Semgrep,
   Lighthouse and OWASP ZAP on OWASP Juice Shop, Umami, Leaky Repo and a
@@ -163,5 +260,6 @@ Launch Readiness Score (0–100) with a fix for every finding.
   Markdown, JUnit, readiness badge; quality gate (`--fail-on`), baselines,
   `.vulngo.yml` with accepted findings, GitHub step summary.
 
+[v0.3.0]: https://github.com/Aycan214/vulngo/releases/tag/v0.3.0
 [v0.2.0]: https://github.com/Aycan214/vulngo/releases/tag/v0.2.0
 [v0.1.0]: https://github.com/Aycan214/vulngo/releases/tag/v0.1.0

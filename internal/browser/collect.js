@@ -179,12 +179,32 @@
     }
     for (const rule of rules) {
       if (rule.type !== CSSRule.FONT_FACE_RULE) continue;
+      // A face that only points at an installed font (next/font's
+      // "Geist Fallback": src: local("Arial") with size overrides) downloads
+      // nothing, so nothing can be invisible while it loads.
+      const src = rule.style.getPropertyValue('src') || '';
+      if (!/url\(/i.test(src)) continue;
       const display = (rule.style.getPropertyValue('font-display') || '').trim();
       if (display === '' || display === 'auto' || display === 'block') {
         const family = (rule.style.getPropertyValue('font-family') || '').replace(/["']/g, '').trim();
         if (family && !blockingFonts.includes(family)) blockingFonts.push(family);
       }
     }
+  }
+
+  // Password forms whose submit is handled by JavaScript (React, Vue,
+  // Angular, or a listener that sends the data itself): the browser never
+  // submits them with the form's method, so a missing method="post" is not
+  // a password in the URL. Nothing is submitted to find out.
+  let jsPasswordForms = 0;
+  for (const form of document.querySelectorAll('form')) {
+    if (!form.querySelector('input[type="password"]')) continue;
+    const keys = Object.keys(form);
+    const react = keys.some((k) => k.startsWith('__reactProps$') && form[k] && typeof form[k].onSubmit === 'function');
+    const vue = form._vei && typeof form._vei.onSubmit === 'function';
+    const angular = form.hasAttribute('ng-reflect-form') || form.classList.contains('ng-untouched') || form.classList.contains('ng-pristine');
+    const handler = typeof form.onsubmit === 'function';
+    if (react || vue || angular || handler) jsPasswordForms++;
   }
 
   // Web storage: key names only, and whether a value has a token's shape
@@ -230,7 +250,7 @@
     contrast: issues, checked, failing,
     viewport: vw, visualWidth: window.visualViewport ? window.visualViewport.width : vw, scrollWidth, wide: wide.map((w) => w.desc),
     targets: targets.length, smallTargets: smallTargets.slice(0, 25), smallTargetCount: smallTargets.length,
-    textChars, smallChars, interstitial, images, blockingFonts: blockingFonts.slice(0, 10), dpr: window.devicePixelRatio, storage,
+    textChars, smallChars, interstitial, images, blockingFonts: blockingFonts.slice(0, 10), jsPasswordForms, dpr: window.devicePixelRatio, storage,
     html: html.length > 3000000 ? html.slice(0, 3000000) : html,
   });
 })()

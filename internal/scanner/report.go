@@ -137,8 +137,11 @@ type GateResult struct {
 	Passed    bool     `json:"passed"`
 	// Blocking counts findings at or above the threshold (only new ones when a
 	// baseline was applied).
-	Blocking int    `json:"blocking"`
-	Reason   string `json:"reason"`
+	Blocking int `json:"blocking"`
+	// Review counts findings at or above the threshold that need a person to
+	// verify them; they don't fail the gate.
+	Review int    `json:"review"`
+	Reason string `json:"reason"`
 }
 
 // EvaluateGate decides whether the scan passes. It fails closed: an interrupted
@@ -149,6 +152,10 @@ func EvaluateGate(r *Report, enabled bool, threshold Severity) GateResult {
 
 	for _, f := range r.Findings {
 		if f.Severity >= threshold && (!r.BaselineApplied || f.New) {
+			if f.NeedsReview() {
+				g.Review++
+				continue
+			}
 			g.Blocking++
 		}
 	}
@@ -170,6 +177,9 @@ func EvaluateGate(r *Report, enabled bool, threshold Severity) GateResult {
 		}
 	default:
 		g.Reason = i18n.Tf("no findings at or above %s", i18n.T(threshold.String()))
+	}
+	if g.Review > 0 && enabled {
+		g.Reason += i18n.Tf(" (%d more to verify by hand; they don't fail the gate)", g.Review)
 	}
 	return g
 }

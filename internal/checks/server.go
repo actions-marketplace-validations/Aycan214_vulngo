@@ -15,8 +15,9 @@ import (
 )
 
 var (
-	rdapIPURL  = "https://rdap.org/ip/"
-	cdnNetwork = regexp.MustCompile(`(?i)cloudflare|akamai|fastly|incapsula|imperva|sucuri|stackpath|cdn77|bunny|edgecast|limelight|cloudfront`)
+	rdapIPURL    = "https://rdap.org/ip/"
+	cloudNetwork = regexp.MustCompile(`(?i)digitalocean|amazon|aws|google|microsoft|azure|hetzner|ovh|linode|akamai|vultr|oracle|scaleway|contabo|alibaba|tencent|ibm|upcloud|ionos`)
+	cdnNetwork   = regexp.MustCompile(`(?i)cloudflare|akamai|fastly|incapsula|imperva|sucuri|stackpath|cdn77|bunny|edgecast|limelight|cloudfront`)
 )
 
 // serverCountry looks up the country and network of the server's IP address
@@ -52,18 +53,33 @@ func serverCountry(ctx context.Context, t *scanner.Target, main *scanner.Respons
 		return scanner.Finding{}, false
 	}
 	defer resp.Body.Close()
-	var doc struct {
-		Country string `json:"country"`
-		Name    string `json:"name"`
-	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc) != nil || (doc.Country == "" && doc.Name == "") {
+	var doc rdapIP
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc) != nil {
 		return scanner.Finding{}, false
 	}
-	cdn := cdnNetwork.MatchString(doc.Name) || strings.EqualFold(main.Header.Get("Server"), "cloudflare") || main.Header.Get("Cf-Ray") != "" ||
+	// ARIN (North America) leaves the top-level country empty: the
+	// registrant's address in the entities carries it.
+	org, orgCountry := doc.registrant()
+	country := doc.Country
+	if country == "" {
+		country = orgCountry
+	}
+	if country == "" && doc.Name == "" && org == "" {
+		return scanner.Finding{}, false
+	}
+	network := doc.Name
+	if org != "" && !strings.EqualFold(org, doc.Name) {
+		network = strings.TrimSpace(doc.Name + ", " + org)
+		network = strings.TrimPrefix(network, ", ")
+	}
+	cdn := cdnNetwork.MatchString(network) || strings.EqualFold(main.Header.Get("Server"), "cloudflare") || main.Header.Get("Cf-Ray") != "" ||
 		main.Header.Get("X-Amz-Cf-Id") != "" || strings.Contains(strings.ToLower(main.Header.Get("Via")), "varnish")
-	ev := fmt.Sprintf("%s is in %s (network %s)", ip, orUnknown(doc.Country), orUnknown(doc.Name))
-	if cdn {
+	ev := fmt.Sprintf("%s is registered in %s (network %s)", ip, orUnknown(country), orUnknown(network))
+	switch {
+	case cdn:
 		ev += "; the site is behind a CDN, so this is the CDN's edge and the origin server's location is not visible"
+	case cloudNetwork.MatchString(network):
+		ev += "; a cloud provider registers its addresses in its home country, but the server can be in any of its regions: check the region in the provider's console"
 	}
 	return scanner.NewFinding(ruleServerCountry, main.URL, ev, ""), true
 }
@@ -85,4 +101,63 @@ func hostPort(t *scanner.Target) string {
 		return t.URL.Hostname() + ":443"
 	}
 	return t.URL.Hostname() + ":80"
+}
+
+// rdapIP is the part of an RDAP IP network answer vulngo reads.
+type rdapIP struct {
+	Country  string       `json:"country"`
+	Name     string       `json:"name"`
+	Entities []rdapEntity `json:"entities"`
+}
+
+type rdapEntity struct {
+	Roles      []string     `json:"roles"`
+	VCardArray []any        `json:"vcardArray"`
+	Entities   []rdapEntity `json:"entities"`
+}
+
+// registrant returns the registrant organisation's name and country from
+// its vCard (the last line of the address label, or its country field).
+func (d rdapIP) registrant() (name, country string) {
+	for _, e := range d.Entities {
+		if !slicesContainsFold(e.Roles, "registrant") {
+			continue
+		}
+		if len(e.VCardArray) < 2 {
+			continue
+		}
+		props, _ := e.VCardArray[1].([]any)
+		for _, p := range props {
+			prop, _ := p.([]any)
+			if len(prop) < 4 {
+				continue
+			}
+			key, _ := prop[0].(string)
+			switch key {
+			case "fn":
+				name, _ = prop[3].(string)
+			case "adr":
+				if parts, ok := prop[3].([]any); ok && len(parts) == 7 {
+					country, _ = parts[6].(string)
+				}
+				if params, ok := prop[1].(map[string]any); ok && country == "" {
+					if label, ok := params["label"].(string); ok {
+						lines := strings.Split(strings.TrimSpace(label), "\n")
+						country = strings.TrimSpace(lines[len(lines)-1])
+					}
+				}
+			}
+		}
+		return name, country
+	}
+	return "", ""
+}
+
+func slicesContainsFold(list []string, s string) bool {
+	for _, v := range list {
+		if strings.EqualFold(v, s) {
+			return true
+		}
+	}
+	return false
 }

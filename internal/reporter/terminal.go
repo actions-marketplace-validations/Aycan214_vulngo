@@ -91,11 +91,17 @@ func RenderTerminal(w io.Writer, st theme.Styles, rep *scanner.Report, gate scan
 		if rep.BaselineApplied && f.New {
 			meta += " " + st.Selected.Render(i18n.T("NEW"))
 		}
+		if f.NeedsReview() {
+			meta += " " + st.Warning.Render(i18n.T("VERIFY"))
+		}
 		fmt.Fprintf(w, " %s %s  %s\n", st.SeverityBadge(f.Severity), title, meta)
 
 		lines := []string{st.Muted.Render(f.Location())}
 		if f.Evidence != "" {
 			lines = append(lines, st.Text.Render(i18n.T("Evidence: "))+st.Muted.Render(f.Evidence))
+		}
+		if f.NeedsReview() {
+			lines = append(lines, st.Warning.Render(i18n.T("Verify first: "))+st.Text.Render(i18n.T(reviewNote)))
 		}
 		lines = append(lines, st.Success.Render(i18n.T("Fix: "))+st.Text.Render(f.Remediation))
 		fmt.Fprintln(w, bodyStyle.Render(strings.Join(lines, "\n")))

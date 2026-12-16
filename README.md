@@ -2,7 +2,7 @@
 
 **Launch Preflight for Your Site and Its Code** — *by Larch Studios*
 
-[![Version](https://img.shields.io/badge/version-v0.2.0-DE8B4B?style=flat-square)](https://github.com/Aycan214/vulngo/releases)
+[![Version](https://img.shields.io/badge/version-v0.3.0-DE8B4B?style=flat-square)](https://github.com/Aycan214/vulngo/releases)
 [![Go](https://img.shields.io/badge/go-1.26+-6B8E7A?style=flat-square)](https://go.dev/)
 [![CI](https://github.com/Aycan214/vulngo/actions/workflows/ci.yml/badge.svg)](https://github.com/Aycan214/vulngo/actions/workflows/ci.yml)
 [![Checks](https://img.shields.io/badge/checks-50-6B8E7A?style=flat-square)](#what-it-checks)
@@ -45,13 +45,14 @@ specialist tools are better and how to reproduce it:
 
 ---
 
-## What's New in `v0.2.0`
+## What's New in `v0.3.0`
 
-- **GitHub Action:** `uses: Aycan214/vulngo@v0.2.0` scans your staging site and the pull request's code, keeps one PR comment with the score up to date and puts the findings on the changed lines.
-- **Scan behind a login, safely:** `--auth-state` reads the file Playwright saves after logging in; secrets can come from a file or `VULNGO_HEADERS` instead of the command line; the session goes only to your site, and reports of logged-in scans are marked confidential without screenshots.
-- **Fixes for your stack:** vulngo detects Next.js, Laravel, Django, Express, Nginx, Vercel and more, and shows the exact setting to change.
-- **Deeper scans:** hash-router single-page apps (`/#/pricing`) are crawled in the browser; repo mode compares your OpenAPI spec with the routes in the code.
-- **Türkçe raporlar:** `--lang tr` writes every rule, fix and report in Turkish.
+- **Download and double-click:** the release has a bare `vulngo_windows_amd64.exe`. Double-click it for the interactive mode; it offers to add itself to your command line (`vulngo install`), so `vulngo https://your-site.com` works in any terminal.
+- **Every finding has a confidence:** `confirmed`, `likely` or `review`. Findings vulngo can't fully see are marked VERIFY, don't fail the gate and don't cap the score, so nobody (and no AI agent) rewrites working code because of a guess.
+- **Follows your auth chain:** Express middleware on the lines below the route and your own `requireRole`-style middleware, Next.js `middleware.ts` / `proxy.ts`, layouts and the components they wrap pages in, and each app of a pnpm/Turborepo monorepo on its own.
+- **Fewer false alarms:** form attributes and `$VAR` references are not secrets, typed JWT options, `Math.random` only when the value is a real token, JSON-LD as info, development-only stack traces, `next/font` fallbacks, React login forms.
+- **Language tiers:** the summary says how far each language is measured (TypeScript/JavaScript verified; Python, PHP, Go strong; Java, Kotlin, Ruby, C#, Scala best effort).
+- **Profiles:** `--profile seo` crawls 100 pages, `--profile performance` measures Core Web Vitals three times per page and keeps the median; also `security`, `accessibility`, `privacy`, `code`.
 
 Everything in each release is in the [changelog](./CHANGELOG.md).
 
@@ -156,23 +157,36 @@ Part of the Larch Studios preflight toolkit, alongside tensgo for load testing.
 
 ### Download a pre-built binary
 
-No Go toolchain required: download the archive for **Windows**, **macOS** or
-**Linux** (amd64 and arm64) from [GitHub Releases](https://github.com/Aycan214/vulngo/releases),
-unzip it and run `vulngo` (`vulngo.exe` on Windows). Check the download
-against `checksums.txt` on the same page.
+No Go toolchain required.
+
+**Windows:** download
+[`vulngo_windows_amd64.exe`](https://github.com/Aycan214/vulngo/releases/latest/download/vulngo_windows_amd64.exe)
+(ARM: [`vulngo_windows_arm64.exe`](https://github.com/Aycan214/vulngo/releases/latest/download/vulngo_windows_arm64.exe))
+and double-click it. The interactive mode asks for a URL or a project folder,
+and the first time it offers to add vulngo to your command line. After that,
+in any PowerShell or Command Prompt window:
 
 ```powershell
-.\vulngo.exe --version          # Windows
+vulngo https://your-site.com
+vulngo repo C:\path\to\your-project
 ```
+
+To set up the command line yourself, run `.ulngo_windows_amd64.exe install`
+in the download folder: it copies vulngo to
+`%LOCALAPPDATA%\Programs\vulngo` and adds that folder to your user `Path`
+(no administrator rights). Windows SmartScreen may warn about a new,
+unsigned program: choose **More info → Run anyway**, after checking the file
+against `checksums.txt` on the release page if you like.
+
+**macOS / Linux:** download the archive for your system (amd64 or arm64) from
+[GitHub Releases](https://github.com/Aycan214/vulngo/releases), or the bare
+binary (`vulngo_darwin_arm64`, `vulngo_linux_amd64`, ...):
 
 ```bash
-./vulngo --version               # macOS / Linux
+tar -xzf vulngo_*_linux_amd64.tar.gz
+./vulngo --version
+./vulngo install                 # copies it to ~/.local/bin
 ```
-
-To run `vulngo` from any folder, put it on your `PATH`: on macOS and Linux
-`sudo mv vulngo /usr/local/bin/`; on Windows copy `vulngo.exe` to a folder such
-as `C:\Users\<you>\bin` and add that folder to the user `Path` (Settings →
-System → About → Advanced system settings → Environment Variables).
 
 ### Or build from source
 
@@ -181,7 +195,7 @@ With [Go 1.26 or newer](https://go.dev/dl/):
 ```bash
 git clone https://github.com/Aycan214/vulngo.git
 cd vulngo
-go build -o vulngo .            # Windows: go build -o vulngo.exe .  (or .\build.ps1 v0.2.0)
+go build -o vulngo .            # Windows: go build -o vulngo.exe .  (or .\build.ps1 v0.3.0)
 ```
 
 Without git, use **Code → Download ZIP** on the [repository page](https://github.com/Aycan214/vulngo).
@@ -318,6 +332,25 @@ Run with `vulngo repo <dir>` or `vulngo <url> --repo <dir>`; findings point at
 | `docker` | Containers running as root, unpinned base images, secrets copied or set in the image, `COPY . .` without `.dockerignore`, database ports published on all interfaces, default database passwords, privileged containers and Docker socket mounts |
 | `infra` | GitHub Actions: `pull_request_target` running pull request code, script injection from titles and comments, third-party actions not pinned to a commit, printed secrets, unrestricted token; Kubernetes: privileged and root workloads, no resource limits, committed Secrets; Terraform: public buckets, SSH/RDP/database ports open to 0.0.0.0/0, public and unencrypted databases |
 | `project` | What was scanned (files, languages, frameworks), missing tests, missing CI |
+
+#### Language support
+
+Code rules are patterns with light flow analysis, so how far a finding can
+be trusted depends on how much the language has been measured. The
+repository summary prints the tier of every language it found.
+
+| Tier | Languages | What it means |
+| --- | --- | --- |
+| Verified | TypeScript, JavaScript (Next.js, Express, NestJS, ...) | Framework-aware (auth chains, layouts, monorepo apps) and benchmarked on real projects |
+| Strong | Python, PHP, Go | Rules and tests for each check; framework awareness is partial |
+| Best effort | Java, Kotlin, Ruby, C#, Scala | Basic patterns: code findings are marked *verify* |
+| Not analysed | Rust, Swift and others | Secrets, git history, dependencies, licenses, Docker and IaC only |
+
+Every finding also carries a confidence: `confirmed` (observed directly),
+`likely` (a strong pattern) or `review` (vulngo could not see the whole
+picture, for example middleware it can't follow). Findings to review are
+marked VERIFY, don't fail `--fail-on` and don't cap the score: check them
+by hand before changing code.
 
 Run `vulngo --list-checks` for every rule ID and its default severity. Every
 security rule maps to a CWE and an OWASP Top 10 (2021) category.
@@ -586,7 +619,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0                    # full history, so repo mode can search it for keys
-      - uses: Aycan214/vulngo@v0.2.0
+      - uses: Aycan214/vulngo@v0.3.0
         with:
           url: ${{ vars.STAGING_URL }}      # leave out to scan only the code
           fail-on: high
@@ -622,7 +655,7 @@ launch-preflight:
   image: debian:stable-slim
   script:
     - apt-get update && apt-get install -y --no-install-recommends chromium git ca-certificates curl
-    - curl -fsSL https://github.com/Aycan214/vulngo/releases/download/v0.2.0/vulngo_0.2.0_linux_amd64.tar.gz | tar -xz vulngo
+    - curl -fsSL https://github.com/Aycan214/vulngo/releases/download/v0.3.0/vulngo_0.3.0_linux_amd64.tar.gz | tar -xz vulngo
     - ./vulngo "$STAGING_URL" --repo . --fail-on high --output-format json,markdown,html
   artifacts:
     when: always
@@ -710,6 +743,7 @@ README or status page. In CI, commit it or upload it with your other reports.
 | `--old-urls` | | Site migration: file with the old site's URLs (one per line, or a sitemap) or the URL of its sitemap; reports old URLs that fail or redirect badly on the new site |
 | `--consent-test` | `false` | Browser mode: click the cookie banner's Reject button and report trackers that still load (an interaction, so opt-in) |
 | `--insecure` | `false` | Skip TLS verification for content checks (certificate problems are still reported) |
+| `--profile` | | Focus on one area and spend the scan's budget there: `security` (50 pages), `seo` (100 pages), `performance` (Core Web Vitals measured 3 times per page, median, on 5 page templates), `accessibility`, `privacy`, `code`. Comma-separated; `--max-pages` still wins. Running fewer checks alone doesn't change their findings; the deeper budget is what a profile adds |
 | `--only` / `--skip` | | Comma-separated check IDs |
 | `--fail-on` | | Gate threshold: `info`, `low`, `medium`, `high`, `critical` |
 | `--min-severity` | `info` | Hide less severe findings in the terminal (reports keep everything) |

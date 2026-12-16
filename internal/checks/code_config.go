@@ -32,7 +32,10 @@ var (
 )
 
 var (
-	expressErrorMW = regexp.MustCompile(`\(\s*(?:err|error|e)\s*(?::\s*\w+)?\s*,\s*req\w*\s*(?::\s*\w+)?\s*,\s*res\w*\s*(?::\s*\w+)?\s*,\s*next\b|function\s*\w*\s*\(\s*(?:err|error)\s*,\s*req\s*,\s*res\s*,\s*next\s*\)`)
+	// expressErrorMW: a four-argument (err, req, res, next) handler, also
+	// typed (err: AppError | Error, ..., _next: NextFunction) or declared as
+	// an ErrorRequestHandler.
+	expressErrorMW = regexp.MustCompile(`\(\s*_?(?:err|error|e|ex|exception)\w*\s*(?::[^,()]+)?,\s*_?req\w*\s*(?::[^,()]+)?,\s*_?res\w*\s*(?::[^,()]+)?,\s*_?next\w*\b|\bErrorRequestHandler\b`)
 	flaskHandler   = regexp.MustCompile(`errorhandler\(\s*(?:500|Exception|HTTPException|InternalServerError)`)
 	stackPatterns  = []langPattern{
 		{jsLangs, regexp.MustCompile(`res\w*\.(?:send|json|status\(\s*\d+\s*\)\.(?:send|json))\([^;\n]*\b(?:err|error|e|ex)\.stack\b`), nil},
@@ -75,11 +78,37 @@ func (errorsCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 		findings = append(findings, scanner.NewCodeFinding(ruleErrorsNoHandler, where, 0, evidence, evidence))
 	}
 	fw := strings.Join(r.Frameworks(), ",")
-	if strings.Contains(fw, "express") && !repoContains(r, jsLangs, expressErrorMW) {
-		missing(firstWith(r, jsLangs, regexp.MustCompile(`\bexpress\(\)`), "package.json"), "Express app without an error-handling middleware (err, req, res, next); with NODE_ENV unset, Express prints stack traces")
+	// In a monorepo each app (apps/api, apps/web) needs its own handler.
+	if strings.Contains(fw, "express") {
+		apps := r.NpmAppDirs("express")
+		if len(apps) == 0 {
+			apps = []string{""}
+		}
+		anywhere := repoContains(r, jsLangs, expressErrorMW)
+		for _, dir := range apps {
+			files := appSource(r, dir, apps)
+			// A handler in a shared package may be imported: only an
+			// app with none anywhere in the repository is reported.
+			if anyMatch(files, expressErrorMW) || (len(apps) > 1 && anywhere) {
+				continue
+			}
+			missing(firstIn(files, regexp.MustCompile(`\bexpress\(\)`), dir+"package.json"), "Express app without an error-handling middleware (err, req, res, next); with NODE_ENV unset, Express prints stack traces")
+		}
 	}
-	if strings.Contains(fw, "next") && !hasAnyFile(r, `(?:^|/)app/(?:global-)?error\.(?:tsx|jsx|js|ts)$|(?:^|/)pages/(?:_error|500)\.(?:tsx|jsx|js|ts)$`) {
-		missing("package.json", "Next.js app without app/error.tsx, app/global-error.tsx or pages/_error / 500 page")
+	for _, dir := range nextApps(r) {
+		q := regexp.QuoteMeta(dir)
+		top := regexp.MustCompile(`^` + q + `(?:src/)?(?:app/(?:\([^/]+\)/|\[[^/]+\]/)*(?:global-)?error|pages/(?:_error|500))\.(?:tsx|jsx|js|ts)$`)
+		nested := regexp.MustCompile(`^` + q + `(?:src/)?app/.+/error\.(?:tsx|jsx|js|ts)$`)
+		switch {
+		case hasFile(r, top):
+		case hasFile(r, nested):
+			// Pages outside those segments still fall back to the default
+			// error page; whether that matters depends on the app.
+			findings = append(findings, scanner.NewCodeFinding(ruleErrorsNoHandler, dir+"package.json", 0,
+				"Next.js app with error.tsx only in nested route segments: no app/error.tsx or app/global-error.tsx for the rest", dir+"next").Review())
+		default:
+			missing(dir+"package.json", "Next.js app without app/error.tsx, app/global-error.tsx or pages/_error / 500 page")
+		}
 	}
 	if strings.Contains(fw, "flask") && !repoContains(r, []string{"py"}, flaskHandler) {
 		missing(firstWith(r, []string{"py"}, regexp.MustCompile(`Flask\(`), "."), "Flask app without @app.errorhandler(500) or errorhandler(Exception)")
@@ -98,9 +127,43 @@ func (errorsCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 	if strings.Contains(fw, "gin") && repoContains(r, []string{"go"}, regexp.MustCompile(`gin\.New\(\)`)) && !repoContains(r, []string{"go"}, regexp.MustCompile(`gin\.Recovery\(|gin\.CustomRecovery`)) {
 		missing(firstWith(r, []string{"go"}, regexp.MustCompile(`gin\.New\(\)`), "go.mod"), "gin.New() without gin.Recovery()")
 	}
-	findings = append(findings, hitFindings(ruleErrorsStack, findPatterns(r, stackPatterns), lineEvidence)...)
+	findings = append(findings, hitFindings(ruleErrorsStack, outsideDevGuard(findPatterns(r, stackPatterns)), lineEvidence)...)
 	findings = append(findings, hitFindings(ruleErrorsMessage, findPatterns(r, messagePatterns), lineEvidence)...)
 	return findings, ctx.Err()
+}
+
+// devGuard: code that only runs in development.
+var devGuard = regexp.MustCompile(`NODE_ENV\s*[!=]==?\s*['"](?:development|dev)['"]|NODE_ENV\s*!==?\s*['"]production['"]|['"](?:development|dev)['"]\s*===?\s*(?:process\.)?env\.NODE_ENV|\bisDev(?:elopment)?\b|\bDEBUG\b|settings\.DEBUG|app\.debug|APP_DEBUG|import\.meta\.env\.DEV`)
+
+// devOnly reports whether a line is guarded by a development check on the
+// same line or in the enclosing block a few lines up (stopping at the start
+// of another function).
+func devOnly(f *codebase.File, line int) bool {
+	if devGuard.MatchString(f.LineText(line)) {
+		return true
+	}
+	for l := line - 1; l >= max(1, line-3); l-- {
+		text := f.LineText(l)
+		if devGuard.MatchString(text) {
+			return true
+		}
+		if funcHeader.MatchString(text) || strings.HasPrefix(text, "}") {
+			return false
+		}
+	}
+	return false
+}
+
+// outsideDevGuard drops hits that only run in development, on the same line
+// or under an if a few lines above.
+func outsideDevGuard(hits []codeHit) []codeHit {
+	var out []codeHit
+	for _, h := range hits {
+		if !devOnly(h.file, h.line) {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // firstWith returns the path of the first source file matching re, or def.
@@ -111,6 +174,54 @@ func firstWith(r *codebase.Repo, langs []string, re *regexp.Regexp, def string) 
 		}
 	}
 	return def
+}
+
+// appSource returns the JavaScript/TypeScript source of the app at dir,
+// without the nested apps in apps.
+func appSource(r *codebase.Repo, dir string, apps []string) []*codebase.File {
+	var out []*codebase.File
+	for _, f := range r.Source(jsLangs...) {
+		if codebase.InApp(f.Path, dir, apps) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func anyMatch(files []*codebase.File, re *regexp.Regexp) bool {
+	return firstIn(files, re, "") != ""
+}
+
+// firstIn returns the path of the first file matching re, or def.
+func firstIn(files []*codebase.File, re *regexp.Regexp, def string) string {
+	for _, f := range files {
+		if re.MatchString(f.Code()) {
+			return f.Path
+		}
+	}
+	return def
+}
+
+func hasFile(r *codebase.Repo, re *regexp.Regexp) bool {
+	for _, f := range r.Files {
+		if re.MatchString(f.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+// nextApps returns the Next.js apps in the repository (folders whose
+// package.json declares next and that have an app/ or pages/ folder); a
+// shared package with next as a dependency is not an app.
+func nextApps(r *codebase.Repo) []string {
+	var out []string
+	for _, dir := range r.NpmAppDirs("next") {
+		if hasFile(r, regexp.MustCompile(`^`+regexp.QuoteMeta(dir)+`(?:src/)?(?:app|pages)/`)) {
+			out = append(out, dir)
+		}
+	}
+	return out
 }
 
 func hasAnyFile(r *codebase.Repo, pattern string) bool {
@@ -183,12 +294,18 @@ func (routesCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 	if err != nil {
 		return nil, err
 	}
-	var hits []codeHit
+	var hits, reviewHits []codeHit
 	reasons := map[string]string{}
 	add := func(f *codebase.File, line int, why string) {
 		hits = append(hits, codeHit{file: f, line: line})
 		reasons[fmt.Sprintf("%s:%d", f.Path, line)] = why
 	}
+	// review: something may protect the route that vulngo can't follow.
+	review := func(f *codebase.File, line int, why string) {
+		reviewHits = append(reviewHits, codeHit{file: f, line: line})
+		reasons[fmt.Sprintf("%s:%d", f.Path, line)] = why
+	}
+	custom := customAuthNames(r)
 
 	// A global auth middleware (app.use(auth) without a path, r.Use(Auth...))
 	// protects everything registered after it; vulngo can't order them, so
@@ -197,16 +314,37 @@ func (routesCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 	globalAuth := regexp.MustCompile(`\b(?:app|router|r|e|server|api)\.(?:use|Use)\(\s*(?:\w+\.)?\w*(?i:auth|jwt|protect|guard|requirelogin|ensureloggedin|verifytoken|requireuser)\w*`)
 	for _, def := range routeDefs {
 		for _, f := range r.Source(def.langs...) {
+			if isBundled(f.Path) {
+				continue
+			}
 			code := f.Code()
-			fileAuth := globalAuth.MatchString(code)
+			js := f.Lang == "js" || f.Lang == "ts"
+			fileAuth := globalAuth.MatchString(code) || (js && fileUsesAuth(code, custom))
 			for _, m := range def.re.FindAllStringSubmatchIndex(code, 50) {
 				line := f.Line(m[0])
+				if fileAuth {
+					continue
+				}
+				if js {
+					// The whole call: middleware often sits on the lines
+					// below the path.
+					open := m[0] + strings.IndexByte(code[m[0]:m[2]], '(')
+					protected, unknown := expressRouteAuth(balancedArgs(code, open), custom)
+					switch {
+					case protected:
+					case unknown:
+						review(f, line, code[m[2]:m[3]])
+					default:
+						add(f, line, code[m[2]:m[3]])
+					}
+					continue
+				}
 				rest := code[m[4]:m[5]]
 				ctxLines := window(f, line, 0)
 				if f.Lang == "py" || f.Lang == "java" || f.Lang == "kotlin" {
 					ctxLines = decoratedSignature(f, line)
 				}
-				if fileAuth || authWord.MatchString(rest) || authWord.MatchString(ctxLines) {
+				if authWord.MatchString(rest) || authWord.MatchString(ctxLines) {
 					continue
 				}
 				add(f, line, code[m[2]:m[3]])
@@ -228,19 +366,28 @@ func (routesCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 	}
 	// Next.js: admin route handlers and pages without a session check,
 	// unless middleware.ts guards them.
-	if !nextMiddlewareGuards(r) {
-		for _, f := range r.Source(jsLangs...) {
-			code := f.Code()
-			if !nextAdminFile.MatchString(f.Path) || nextAuthCall.MatchString(code) || nextAuthHint.MatchString(code) || layoutGuards(r, f.Path) {
-				continue
-			}
-			// A page that loads no data on the server only renders the UI;
-			// the API it calls is what must check the user.
-			if strings.HasSuffix(strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path)), "page") && !serverDataAccess.MatchString(routeParamAwait.ReplaceAllString(code, "")) {
-				continue
-			}
-			add(f, 1, "/"+f.Path)
+	for _, f := range r.Source(jsLangs...) {
+		if !nextAdminFile.MatchString(f.Path) || isBundled(f.Path) {
+			continue
 		}
+		code := f.Code()
+		if pageAuth(code, custom) || nextMiddlewareFor(r, f.Path, custom) || layoutGuards(r, f.Path, custom) {
+			continue
+		}
+		page := strings.HasSuffix(strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path)), "page")
+		if page {
+			// A client page, or one that loads no data on the server,
+			// only renders the UI; the API it calls is what must check
+			// the user.
+			if useClient.MatchString(code) || !serverDataAccess.MatchString(routeParamAwait.ReplaceAllString(code, "")) {
+				continue
+			}
+			// A server page can still be guarded by a component or a
+			// data layer vulngo doesn't follow.
+			review(f, 1, "/"+f.Path)
+			continue
+		}
+		add(f, 1, "/"+f.Path)
 	}
 	// Django: admin-like views without a guard.
 	djangoView := regexp.MustCompile(`(?m)^(?:def|class)\s+(\w*(?i:admin|dashboard|staff|manage|export|backup|internal)\w*)\s*\(`)
@@ -258,9 +405,13 @@ func (routesCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 		}
 	}
 	// Spring without spring-security: nothing protects any mapping.
-	findings := hitFindings(ruleRoutesUnauth, hits, func(h codeHit) string {
+	routeEvidence := func(h codeHit) string {
 		return "route " + reasons[fmt.Sprintf("%s:%d", h.file.Path, h.line)] + ": " + h.file.LineText(h.line)
-	})
+	}
+	findings := hitFindings(ruleRoutesUnauth, hits, routeEvidence)
+	for _, f := range hitFindings(ruleRoutesUnauth, reviewHits, routeEvidence) {
+		findings = append(findings, f.Review())
+	}
 	if r.HasDep("pypi", "djangorestframework") && !repoContains(r, []string{"py"}, regexp.MustCompile(`DEFAULT_PERMISSION_CLASSES`)) {
 		findings = append(findings, scanner.NewCodeFinding(ruleRoutesDRF, firstWith(r, []string{"py"}, regexp.MustCompile(`REST_FRAMEWORK|INSTALLED_APPS`), "."), 0,
 			"djangorestframework is installed and REST_FRAMEWORK sets no DEFAULT_PERMISSION_CLASSES (default: AllowAny)", ""))
@@ -304,28 +455,13 @@ func insideAuthGroup(code string, offset int) bool {
 	return false
 }
 
-// nextMiddlewareGuards reports whether a Next.js middleware file covers admin
-// paths (or everything) with an auth check.
-func nextMiddlewareGuards(r *codebase.Repo) bool {
-	for _, p := range []string{"middleware.ts", "middleware.js", "src/middleware.ts", "src/middleware.js"} {
-		f := r.File(p)
-		if f == nil {
-			continue
-		}
-		code := f.Code()
-		if (strings.Contains(strings.ToLower(code), "admin") || strings.Contains(code, "matcher")) && (nextAuthCall.MatchString(code) || authWord.MatchString(code)) {
-			return true
-		}
-	}
-	return false
-}
-
-// layoutGuards reports whether a layout above a Next.js page checks the
-// session (an app router layout runs before its pages).
-func layoutGuards(r *codebase.Repo, p string) bool {
+// layoutGuards reports whether a layout above a Next.js page, or a component
+// the layout wraps its pages in, checks the user (an app router layout runs
+// before its pages).
+func layoutGuards(r *codebase.Repo, p string, custom map[string]bool) bool {
 	for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
 		for _, ext := range []string{"tsx", "jsx", "ts", "js"} {
-			if f := r.File(dir + "/layout." + ext); f != nil && nextAuthCall.MatchString(f.Code()) {
+			if f := r.File(dir + "/layout." + ext); f != nil && guardsPage(r, f, custom) {
 				return true
 			}
 		}
@@ -538,10 +674,17 @@ func jwtSignHasExpiry(f *codebase.File, code string, loc []int) bool {
 	if strings.Contains(args, "expiresIn") || jsExpClaim.MatchString(args) {
 		return true
 	}
-	before := above(f, f.Line(loc[0]), 8)
+	before := above(f, f.Line(loc[0]), 40)
 	for _, part := range splitArgs(args) {
 		part = strings.TrimSpace(part)
-		if identifier.MatchString(part) && regexp.MustCompile(`\b`+regexp.QuoteMeta(part)+`\s*=\s*\{[^;]*(?:expiresIn|\bexp\s*:)`).MatchString(before) {
+		if !identifier.MatchString(part) {
+			continue
+		}
+		q := regexp.QuoteMeta(part)
+		// const options: SignOptions = { expiresIn: ... }, or
+		// options.expiresIn = ... later on
+		if regexp.MustCompile(`\b`+q+`\s*(?::\s*[\w.<>\[\]|&, ]+)?=\s*\{[^;]*(?:expiresIn|\bexp\s*:)`).MatchString(before) ||
+			regexp.MustCompile(`\b`+q+`(?:\.expiresIn|\[\s*['"]expiresIn['"]\s*\])\s*=`).MatchString(before) {
 			return true
 		}
 	}
@@ -874,7 +1017,15 @@ func missingHeaders(r *codebase.Repo) (string, string) {
 	headerCode := regexp.MustCompile(`(?i)Content-Security-Policy|X-Frame-Options|Strict-Transport-Security|helmet`)
 	// Headers set by the hosting platform count as configured.
 	hostFile := ""
-	for _, p := range []string{"vercel.json", "netlify.toml", "_headers", "public/_headers", "static/_headers", "firebase.json", "staticwebapp.config.json"} {
+	// each app of a monorepo can carry its own hosting config
+	appDirs := append([]string{""}, nextApps(r)...)
+	var hostFiles []string
+	for _, dir := range appDirs {
+		for _, p := range []string{"vercel.json", "netlify.toml", "_headers", "public/_headers", "static/_headers", "firebase.json", "staticwebapp.config.json"} {
+			hostFiles = append(hostFiles, dir+p)
+		}
+	}
+	for _, p := range hostFiles {
 		if f := r.File(p); f != nil {
 			if headerCode.MatchString(f.Text()) {
 				return "", ""
@@ -888,14 +1039,21 @@ func missingHeaders(r *codebase.Repo) (string, string) {
 	case fw == "" && hostFile != "":
 		return "static site with " + hostFile + " but no security headers configured (add a headers block / _headers file)", hostFile
 	case strings.Contains(fw, "express") && !r.HasDep("npm", "helmet") && !repoContains(r, jsLangs, headerCode):
-		return "Express app without helmet or security headers set in code", "package.json"
+		where := "package.json"
+		if apps := r.NpmAppDirs("express"); len(apps) > 0 {
+			where = apps[0] + "package.json"
+		}
+		return "Express app without helmet or security headers set in code", where
 	case strings.Contains(fw, "next") && !strings.Contains(fw, "express"):
-		for _, p := range []string{"next.config.js", "next.config.mjs", "next.config.ts"} {
-			if f := r.File(p); f != nil {
-				if !regexp.MustCompile(`headers\s*\(|async\s+headers`).MatchString(f.Code()) && !repoContains(r, jsLangs, headerCode) {
-					return "Next.js app without a headers() block in " + p, p
+		for _, dir := range appDirs {
+			for _, name := range []string{"next.config.js", "next.config.mjs", "next.config.ts"} {
+				p := dir + name
+				if f := r.File(p); f != nil {
+					if !regexp.MustCompile(`headers\s*\(|async\s+headers`).MatchString(f.Code()) && !repoContains(r, jsLangs, headerCode) {
+						return "Next.js app without a headers() block in " + p, p
+					}
+					return "", ""
 				}
-				return "", ""
 			}
 		}
 	case strings.Contains(fw, "django"):

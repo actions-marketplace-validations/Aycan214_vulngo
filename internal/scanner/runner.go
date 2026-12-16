@@ -142,6 +142,7 @@ func Run(ctx context.Context, t *Target, checks []Check, opts RunOptions) *Repor
 				continue
 			}
 			seen[f.Fingerprint] = true
+			f.defaultConfidence()
 			rep.Findings = append(rep.Findings, f)
 		}
 	}

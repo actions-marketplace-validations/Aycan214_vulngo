@@ -175,6 +175,9 @@ func run(args []string) int {
 		fmt.Println("The browser checks will use it from now on.")
 		return exitOK
 	}
+	if len(args) > 0 && args[0] == "install" {
+		return runInstall()
+	}
 	if len(args) > 0 && args[0] == "repo" {
 		// vulngo repo [dir] [flags]  ==  vulngo --repo dir [flags]
 		dir := "."
@@ -191,6 +194,7 @@ func run(args []string) int {
 	}
 	if len(args) == 0 {
 		if isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+			offerInstall()
 			offerBrowserInstall(ctx, "")
 			if err := tui.RunInteractive(ctx); err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -228,6 +232,7 @@ func run(args []string) int {
 	offline := fs.Bool("offline", false, "Repo mode: don't query OSV and deps.dev for known vulnerabilities and licenses (package names never leave the machine)")
 	oldURLs := fs.String("old-urls", "", "Site migration: file with the old site's URLs (one per line, or a sitemap.xml) or the URL of its sitemap; every old path must still work on the new site")
 	only := fs.String("only", "", "Comma-separated check IDs to run (see --list-checks)")
+	profile := fs.String("profile", "", "Focus on one area and spend the scan's budget there: security, seo, performance, accessibility, privacy or code (comma-separated; see --list-checks)")
 	skip := fs.String("skip", "", "Comma-separated check IDs to skip")
 	failOn := fs.String("fail-on", "", "CI gate: exit 1 if a finding at or above this severity exists (info|low|medium|high|critical)")
 	minSeverity := fs.String("min-severity", "info", "Hide terminal findings below this severity (exported reports keep everything)")
@@ -308,6 +313,21 @@ func run(args []string) int {
 		return exitError
 	}
 
+	profiles, err := checks.ParseProfiles(*profile)
+	if err != nil {
+		return usageError("--profile: " + err.Error())
+	}
+	// A profile deepens its area unless the user chose the budget.
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	vitalsRuns, vitalsPages := 0, 0
+	for _, p := range profiles {
+		if p.MaxPages > 0 && !explicit["max-pages"] {
+			*maxPages = max(*maxPages, p.MaxPages)
+		}
+		vitalsRuns, vitalsPages = max(vitalsRuns, p.VitalsRuns), max(vitalsPages, p.VitalsPages)
+	}
+
 	// Validate everything before sending a single request.
 	if *timeout <= 0 {
 		return usageError("-t must be a positive duration")
@@ -357,6 +377,7 @@ func run(args []string) int {
 	if err != nil {
 		return usageError(err.Error())
 	}
+	selected = checks.ForProfiles(selected, profiles)
 	if strings.TrimSpace(*diffBase) != "" && !hasRepo {
 		return usageError("--diff-base needs the code: add --repo <folder or link> (or use vulngo repo)")
 	}
@@ -404,6 +425,8 @@ func run(args []string) int {
 		Browser:         *browserMode,
 		BrowserPath:     *browserPath,
 		BrowserPages:    *browserPages,
+		VitalsRuns:      vitalsRuns,
+		VitalsPages:     vitalsPages,
 		ConsentTest:     *consentTest,
 		OldURLs:         *oldURLs,
 		Repo:            repoPath,
@@ -605,7 +628,8 @@ func printUsage(w io.Writer, fs *flag.FlagSet) {
 accessibility, content and email/domain checks with a readiness score (by Larch Studios)
 
 Usage:
-  vulngo                                   interactive mode
+  vulngo                                   interactive mode (also: double-click vulngo.exe)
+  vulngo install                           add vulngo to your command line (user PATH)
   vulngo <url> [flags]                     scan a URL
   vulngo -u <url> --fail-on high           CI gate: exit 1 on high/critical findings
   vulngo <url> --output-format sarif,json  write reports to ./%s
@@ -644,5 +668,9 @@ func printChecks(w io.Writer) {
 			}
 			fmt.Fprintln(w)
 		}
+	}
+	fmt.Fprintf(w, "== Profiles (--profile) ==\n\n")
+	for _, p := range checks.Profiles {
+		fmt.Fprintf(w, "%-14s %s\n", p.Name, p.Description)
 	}
 }

@@ -226,3 +226,24 @@ func TestContentChecks(t *testing.T) {
 		t.Errorf("only the 404 link is broken: %q", f.Evidence)
 	}
 }
+
+// Analytics loaded late (next/script lazyOnload, GTM on first interaction)
+// is not in the HTML but in the site's own script.
+func TestDeferredAnalyticsCounts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<html lang="en"><head><title>Shop</title><script src="/_next/static/chunks/app.js" async></script></head><body><h1>Shop</h1></body></html>`)
+		case "/_next/static/chunks/app.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			fmt.Fprint(w, `window.addEventListener("scroll",function(){var s=document.createElement("script");s.src="https://www.googletagmanager.com/gtag/js?id=G-AB12CD34EF";document.head.appendChild(s)},{once:true})`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	if f, ok := ruleIDs(runChecks(t, newTarget(t, srv.URL, 1), Indexing()))["indexing.analytics-missing"]; ok {
+		t.Errorf("deferred GA4 must count as analytics: %q", f.Evidence)
+	}
+}

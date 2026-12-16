@@ -46,6 +46,48 @@ type Finding struct {
 	Fingerprint string `json:"fingerprint"`
 	// New is true unless the same fingerprint was present in the baseline.
 	New bool `json:"new"`
+	// Confidence says how sure vulngo is that the finding is real. Findings
+	// that need review do not fail the quality gate or cap the score: an
+	// agent told to "fix everything" must not rewrite working code because
+	// of a guess.
+	Confidence Confidence `json:"confidence"`
+}
+
+// Confidence is how certain a finding is.
+type Confidence string
+
+const (
+	// ConfidenceConfirmed: observed directly (a response, a header, a file
+	// that is served, a vulnerable version in a lockfile).
+	ConfidenceConfirmed Confidence = "confirmed"
+	// ConfidenceLikely: a strong pattern in the code; usually real.
+	ConfidenceLikely Confidence = "likely"
+	// ConfidenceReview: vulngo could not see the whole picture (protection
+	// may live in code it can't follow); a person should check before fixing.
+	ConfidenceReview Confidence = "review"
+)
+
+// NeedsReview reports whether the finding should be verified before anyone
+// changes code because of it.
+func (f Finding) NeedsReview() bool { return f.Confidence == ConfidenceReview }
+
+// Review returns the finding marked as needing review.
+func (f Finding) Review() Finding {
+	f.Confidence = ConfidenceReview
+	return f
+}
+
+// defaultConfidence fills in the confidence a check left empty: live
+// observations are confirmed, code patterns likely.
+func (f *Finding) defaultConfidence() {
+	if f.Confidence != "" {
+		return
+	}
+	if f.IsCode() {
+		f.Confidence = ConfidenceLikely
+	} else {
+		f.Confidence = ConfidenceConfirmed
+	}
 }
 
 // NewFinding creates a finding from rule. key distinguishes several findings of

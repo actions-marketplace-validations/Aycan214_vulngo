@@ -71,12 +71,20 @@ func RenderMarkdown(rep *scanner.Report, gate scanner.GateResult) string {
 		b.WriteString(i18n.T("No issues found by the selected checks.") + "\n\n")
 	} else {
 		b.WriteString(i18n.T("### Findings") + "\n\n" + i18n.T("| Severity | Finding | Category | Location | Rule |") + "\n| :--- | :--- | :--- | :--- | :--- |\n")
+		reviews := 0
 		for _, f := range rep.Findings {
 			title := mdText(f.Title)
 			if rep.BaselineApplied && f.New {
 				title += i18n.T(" **(new)**")
 			}
+			if f.NeedsReview() {
+				title += i18n.T(" ⚠️ *verify before changing code*")
+				reviews++
+			}
 			fmt.Fprintf(&b, "| %s %s | %s | %s | `%s` | `%s` |\n", severityEmoji[f.Severity], f.Severity.Label(), title, f.Category.Label(), mdCode(f.Location()), f.RuleID)
+		}
+		if reviews > 0 {
+			b.WriteString("\n> " + i18n.Tf("⚠️ %d finding(s) are marked *verify before changing code*: ", reviews) + i18n.T(reviewNote) + "\n")
 		}
 		b.WriteString("\n<details><summary>" + i18n.T("How to fix") + "</summary>\n\n")
 		seen := make(map[string]bool)

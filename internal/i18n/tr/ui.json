@@ -180,6 +180,13 @@
   "waiting": "bekliyor",
   "| Category | Score | Findings |": "| Kategori | Puan | Bulgu |",
   "| Critical | High | Medium | Low | Info |": "| Kritik | Yüksek | Orta | Düşük | Bilgi |",
-  "| Severity | Finding | Category | Location | Rule |": "| Önem | Bulgu | Kategori | Konum | Kural |"
+  "| Severity | Finding | Category | Location | Rule |": "| Önem | Bulgu | Kategori | Konum | Kural |",
+  "VERIFY": "DOĞRULA",
+  "Verify first: ": "Önce doğrulayın: ",
+  "Verify first": "Önce doğrulayın",
+  " ⚠️ *verify before changing code*": " ⚠️ *kodu değiştirmeden önce doğrulayın*",
+  "⚠️ %d finding(s) are marked *verify before changing code*: ": "⚠️ %d bulgu *kodu değiştirmeden önce doğrulayın* olarak işaretli: ",
+  " (%d more to verify by hand; they don't fail the gate)": " (elle doğrulanması gereken %d bulgu daha var; bunlar kapıyı düşürmez)",
+  "vulngo could not see the whole picture here (the protection may live in code it can't follow). Check it by hand before changing code; don't hand it to an agent to fix blindly.": "vulngo burada resmin tamamını göremedi (koruma, izleyemediği bir kodda olabilir). Kodu değiştirmeden önce elle kontrol edin; körü körüne düzeltmesi için bir ajana vermeyin."
  }
 }

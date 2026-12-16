@@ -157,7 +157,7 @@ func TestTemplatePages(t *testing.T) {
 }
 
 const layoutPage = `<!doctype html><html lang="en"><head><title>Layout</title><meta name="viewport" content="width=device-width, initial-scale=1">
-<style>@font-face { font-family: Brand; src: url(/brand.woff2); } body { font-family: Brand, sans-serif; margin: 0 }</style></head><body>
+<style>@font-face { font-family: Brand; src: url(/brand.woff2); } @font-face { font-family: "Brand Fallback"; src: local("Arial"); ascent-override: 90%; } body { font-family: Brand, sans-serif; margin: 0 }</style></head><body>
 <h1>Shop</h1>
 <div style="width:900px;background:#eee">A table that is too wide for phones</div>
 <nav><a href="/a" style="display:inline-block;width:16px;height:16px">a</a><a href="/b" style="display:inline-block;width:16px;height:16px">b</a></nav>
@@ -236,6 +236,9 @@ func TestMobileAndAssets(t *testing.T) {
 		if f, ok := got[id]; !ok || !strings.Contains(f.Evidence, text) {
 			t.Errorf("%s: present=%v evidence %q, want it to contain %q", id, ok, f.Evidence, text)
 		}
+	}
+	if ev := got["assets.font-display"].Evidence; strings.Contains(ev, "Fallback") {
+		t.Errorf("a local-only fallback face (next/font) downloads nothing: %q", ev)
 	}
 	if len(rep.Screenshots) != 2 || len(rep.Screenshots[0].JPEG) < 1000 || !bytes.HasPrefix(rep.Screenshots[0].JPEG, []byte{0xFF, 0xD8}) {
 		t.Errorf("want phone and desktop JPEG screenshots, got %d", len(rep.Screenshots))
@@ -348,5 +351,45 @@ func TestThirdPartyCPU(t *testing.T) {
 	}
 	if _, ok := thirdPartyCPU(target, "x", &browser.Page{ScriptCPU: map[string]float64{"cdn.shop-example.com": 5000, "a.com": 100}}); ok {
 		t.Error("the site's own scripts and small third parties are not reported")
+	}
+}
+
+// A login form whose submit JavaScript handles (here an onsubmit handler,
+// like React's onSubmit) never sends the password with the form's method.
+// Without a browser the same form on a framework page is only marked for
+// review.
+func TestPasswordFormHandledByScript(t *testing.T) {
+	page := `<html><head><title>Login</title></head><body><div id="__next"><form id="login"><input name="email"><input type="password" name="password"><button>Sign in</button></form></div>
+<script>document.getElementById('login').onsubmit = function (e) { e.preventDefault(); fetch('/api/login', { method: 'POST' }) }</script></body></html>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, page)
+	}))
+	defer srv.Close()
+
+	plain, err := scanner.NewTarget(srv.URL, scanner.Options{Timeout: 10 * time.Second, MaxPages: 1, Browser: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := ruleIDs(runChecks(t, plain, Leaks()))["leaks.password-get-form"]; !ok || !f.NeedsReview() {
+		t.Errorf("without a browser: present=%v review=%v, want a finding to verify", ok, f.NeedsReview())
+	}
+
+	if testing.Short() {
+		t.Skip("browser tests are skipped with -short")
+	}
+	if _, err := browser.Find(""); err != nil {
+		t.Skipf("no browser installed: %v", err)
+	}
+	rendered, err := scanner.NewTarget(srv.URL, scanner.Options{Timeout: 10 * time.Second, MaxPages: 1, Browser: "on"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := ruleIDs(runChecks(t, rendered, Leaks()))["leaks.password-get-form"]; ok {
+		t.Errorf("the browser saw the script handle the submit: %q", f.Evidence)
 	}
 }

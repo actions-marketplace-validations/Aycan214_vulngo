@@ -179,6 +179,14 @@ type sinkHit struct {
 }
 
 // findSinks evaluates sinks over the project's source.
+var jsonLDName = regexp.MustCompile(`(?i)ld\+json|json_?ld|structured_?data|schema\.org`)
+
+// jsonLD reports whether a raw HTML sink writes JSON-LD: JSON.stringify of
+// a value named like structured data, or inside <script type="application/ld+json">.
+func jsonLD(f *codebase.File, line int, args string) bool {
+	return strings.Contains(args, "JSON.stringify(") && (jsonLDName.MatchString(args) || jsonLDName.MatchString(above(f, line, 3)))
+}
+
 func findSinks(r *codebase.Repo, sinks []sink) map[string][]sinkHit {
 	out := map[string][]sinkHit{}
 	for _, s := range sinks {
@@ -223,6 +231,12 @@ func findSinks(r *codebase.Repo, sinks []sink) map[string][]sinkHit {
 					// a sink reported anyway (deserialization, raw HTML) is
 					// worse when request data reaches it
 					sev = max(s.base, scanner.SeverityHigh)
+				}
+				if !tainted && s.rule.ID == ruleXSSRaw.ID && jsonLD(f, line, args) {
+					// structured data for search engines, serialized by
+					// JSON.stringify: only unsafe if user text with
+					// </script> gets into it
+					sev = scanner.SeverityInfo
 				}
 				out[s.rule.ID] = append(out[s.rule.ID], sinkHit{codeHit: codeHit{file: f, line: line}, sev: sev, fromSrc: src, what: s.what})
 			}
@@ -366,18 +380,85 @@ var (
 
 var funcHeader = regexp.MustCompile(`\bfunction\b|\bdef\s|\bfunc\s|=>|\)\s*\{\s*$|\bfn\s`)
 
+var (
+	assignedVar = regexp.MustCompile(`(?:\b(?:const|let|var)\s+|^\s*|\$)([A-Za-z_]\w*)\s*(?::[^=]+)?:?=[^=]`)
+	// securityUse: where a token's value matters: cookies, headers, the
+	// database, hashing and signing, links and e-mails, the session.
+	securityUse = regexp.MustCompile(`(?i)cookie|setHeader|\.header\(|headers\b|res\.(?:json|send)|redirect|prisma\.|\bdb\.|\.create\(|\.insert|\.save\(|\.update\(|\bsign\(|hash|sendMail|mail|https?://|[?&]\w*token=|localStorage|sessionStorage|session|password|reset|verify|INSERT|UPDATE`)
+	// uiUse: values that only feed the interface.
+	uiUse       = regexp.MustCompile(`(?i)seed|avatar|dicebear|gravatar|\bkey=|className|style|color|preview|animation`)
+	reactSetter = regexp.MustCompile(`\bset[A-Z]\w*\(`)
+)
+
 func weakRandomHits(r *codebase.Repo) []codeHit {
-	var out []codeHit
+	var out, review []codeHit
 	for _, h := range findPatterns(r, weakRandoms) {
+		if isBundled(h.file.Path) || len(h.file.LineText(h.line)) > 400 {
+			continue // built or minified output, not the project's code
+		}
 		if h.file.Lang == "go" && !goMathRand.MatchString(h.file.Code()) {
 			continue // crypto/rand
 		}
 		own, prev := h.file.LineText(h.line), h.file.LineText(h.line-1)
 		// The value is named like a token on its own line, or it is
 		// returned by a function named like one.
-		if tokenWords.MatchString(own) || (funcHeader.MatchString(prev) && tokenWords.MatchString(prev)) {
+		if !tokenWords.MatchString(own) && !(funcHeader.MatchString(prev) && tokenWords.MatchString(prev)) {
+			continue
+		}
+		switch weakRandomUse(h.file, h.line, own) {
+		case useSecurity:
 			out = append(out, h)
+		case useUnknown:
+			review = append(review, h)
 		}
 	}
-	return out
+	for i := range review {
+		review[i].review = true
+	}
+	return append(out, review...)
+}
+
+type randomUse int
+
+const (
+	useSecurity randomUse = iota
+	useUnknown
+	useUI
+)
+
+// weakRandomUse follows the value a little: a "token" that only seeds an
+// avatar or refreshes a preview is not a security token.
+func weakRandomUse(f *codebase.File, line int, own string) randomUse {
+	m := assignedVar.FindStringSubmatch(own)
+	if m == nil {
+		// a property or argument: nonce: Date.now() + Math.random() in a
+		// React state update only re-renders
+		if reactSetter.MatchString(own) && !securityUse.MatchString(own) {
+			return useUI
+		}
+		return useSecurity
+	}
+	use := regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\b`)
+	lines := strings.Split(f.Code(), "\n")
+	used, ui := false, false
+	for i := line; i < len(lines) && i < line+80; i++ { // lines after the assignment
+		if !use.MatchString(lines[i]) {
+			continue
+		}
+		used = true
+		if uiUse.MatchString(lines[i]) {
+			ui = true // an avatar URL is still only an avatar
+			continue
+		}
+		if securityUse.MatchString(lines[i]) {
+			return useSecurity
+		}
+	}
+	switch {
+	case !used:
+		return useSecurity // returned or passed on in a way vulngo can't see: keep it
+	case ui:
+		return useUI
+	}
+	return useUnknown
 }

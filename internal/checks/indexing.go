@@ -137,9 +137,35 @@ func (indexingCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Find
 		}
 	}
 	if !analytics {
+		// Deferred loaders (next/script lazyOnload, loading GTM on the
+		// first interaction) keep the tag out of the HTML; the measurement
+		// ID or loader is still in the page data or the site's scripts.
+		analytics = deferredAnalytics(ctx, t, s)
+	}
+	if !analytics {
 		findings = append(findings, scanner.NewFinding(ruleAnalyticsMissing, main.URL, fmt.Sprintf("no analytics script or request on %d crawled page(s)", total), ""))
 	}
 	return findings, ctx.Err()
+}
+
+var analyticsID = regexp.MustCompile(`\b(?:G|GTM|AW)-[A-Z0-9]{6,12}\b|\bUA-\d{4,10}-\d{1,4}\b|\bphc_[A-Za-z0-9]{20,}`)
+
+// deferredAnalytics looks for analytics that loads late: a measurement ID or
+// an analytics loader in the page data or in the site's own scripts.
+func deferredAnalytics(ctx context.Context, t *scanner.Target, s *site) bool {
+	for _, sp := range s.pages {
+		if analyticsID.MatchString(sp.page.raw) && (strings.Contains(sp.page.raw, "gtag") || strings.Contains(sp.page.raw, "dataLayer")) {
+			return true
+		}
+	}
+	_, sameSite := siteScripts(s)
+	for _, a := range fetchAll(ctx, t, sameSite, maxScriptBytes) {
+		body := string(a.resp.Body)
+		if analyticsPattern.MatchString(body) || (analyticsID.MatchString(body) && (strings.Contains(body, "gtag") || strings.Contains(body, "dataLayer"))) {
+			return true
+		}
+	}
+	return false
 }
 
 // canonicalTargets checks that same-site canonical URLs answer 200 directly.

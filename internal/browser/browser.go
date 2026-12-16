@@ -349,6 +349,9 @@ type Page struct {
 	Interstitial     string // popup covering the first screen, if any
 	Images           []Image
 	BlockingFonts    []string // web fonts without font-display (text invisible while loading)
+	// JSPasswordForms counts password forms whose submit JavaScript handles
+	// (React onSubmit, Vue, Angular, an onsubmit handler).
+	JSPasswordForms int
 	// Storage lists web storage keys that hold tokens (names only).
 	Storage []StorageItem
 	// ScriptCPU is the main-thread JavaScript time per script host in ms
@@ -541,6 +544,7 @@ func (b *Browser) Render(ctx context.Context, rawURL string, ro RenderOptions) (
 		Popup       string          `json:"interstitial"`
 		Images      []Image         `json:"images"`
 		Fonts       []string        `json:"blockingFonts"`
+		JSForms     int             `json:"jsPasswordForms"`
 		DPR         float64         `json:"dpr"`
 		Storage     []StorageItem   `json:"storage"`
 	}
@@ -557,7 +561,7 @@ func (b *Browser) Render(ctx context.Context, rawURL string, ro RenderOptions) (
 		Contrast: out.Contrast, ContrastChecked: out.Checked, ContrastFailing: out.Failing,
 		Viewport: out.Viewport, ScrollWidth: out.Scroll, WideElements: out.Wide, TapTargets: out.Targets,
 		SmallTargets: out.Small, SmallTargetCount: out.SmallN, TextChars: out.Chars, SmallTextChars: out.SmallTxt,
-		Interstitial: out.Popup, Images: out.Images, BlockingFonts: out.Fonts, DPR: out.DPR, Storage: out.Storage, ScriptCPU: scriptCPU,
+		Interstitial: out.Popup, Images: out.Images, BlockingFonts: out.Fonts, JSPasswordForms: out.JSForms, DPR: out.DPR, Storage: out.Storage, ScriptCPU: scriptCPU,
 	}
 	col.fill(p)
 	if out.LCPParts != nil {

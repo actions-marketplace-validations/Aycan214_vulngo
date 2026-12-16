@@ -211,6 +211,25 @@ var nonSecretValue = regexp.MustCompile(`(?i)^(?:https?://|/|\./|\$2[aby]?\$|\$a
 
 // genericSecret decides whether a name = "value" assignment looks like a
 // real credential rather than a label, a field name or a placeholder.
+var (
+	// markupAttr: the "name" is itself the value of a form attribute, as in
+	// autoComplete="current-password" or id="new-password".
+	markupAttr = regexp.MustCompile(`(?i)\b(?:autoComplete|autocomplete|name|id|htmlFor|for|placeholder|type|className|class|key|testid|data-[\w-]+|aria-[\w-]+)\s*=\s*\{?\s*["'` + "`" + `]$`)
+	// shellRef: the value is another variable ("$SPACES_KEY", "${KEY}",
+	// "$(vault read ...)"), a template placeholder or a Windows %VAR%.
+	shellRef = regexp.MustCompile(`^(?:\$[A-Za-z_{(]|%[A-Za-z_]\w*%$|\{\{|<%)`)
+)
+
+// notACredential reports whether a name = "value" match is something else:
+// a form attribute or a reference to another variable.
+func notACredential(code string, nameStart int, value string) bool {
+	if shellRef.MatchString(value) {
+		return true
+	}
+	lineStart := strings.LastIndexByte(code[:nameStart], '\n') + 1
+	return markupAttr.MatchString(code[lineStart:nameStart])
+}
+
 func genericSecret(name, value string) bool {
 	lname := strings.ToLower(name)
 	if strings.Contains(lname, "public") || strings.Contains(lname, "publishable") || strings.Contains(lname, "csrf") ||
@@ -386,7 +405,7 @@ func (secretsCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findi
 				name, value := code[m[2]:m[3]], code[m[4]:m[5]]
 				// once per file: every file holding the value needs cleaning
 				key := "generic|" + f.Path + "|" + maskSecret(value)
-				if !genericSecret(name, value) || seen[key] {
+				if !genericSecret(name, value) || seen[key] || notACredential(code, m[2], value) {
 					continue
 				}
 				seen[key] = true

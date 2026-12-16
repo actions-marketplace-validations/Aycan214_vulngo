@@ -143,8 +143,13 @@ func ComputeReadiness(r *Report) Readiness {
 	for _, f := range r.Findings {
 		cat := categoryOrDefault(f.Category)
 		present[cat] = true
-		penalty[cat] += severityPenalty[f.Severity]
 		count[cat]++
+		if f.NeedsReview() {
+			// Unverified: half the penalty and no cap.
+			penalty[cat] += severityPenalty[f.Severity] / 2
+			continue
+		}
+		penalty[cat] += severityPenalty[f.Severity]
 		switch f.Severity {
 		case SeverityCritical:
 			critical++

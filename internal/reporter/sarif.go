@@ -154,14 +154,20 @@ func RenderSARIF(rep *scanner.Report) ([]byte, error) {
 		if f.Evidence != "" {
 			msg += ". Evidence: " + f.Evidence
 		}
-		props := map[string]any{"severity": f.Severity.String(), "category": string(f.Category), "new": f.New}
+		props := map[string]any{"severity": f.Severity.String(), "category": string(f.Category), "new": f.New, "confidence": string(f.Confidence)}
+		level := f.Severity.SARIFLevel()
+		if f.NeedsReview() {
+			// Unverified: a note, so code scanning doesn't block on it.
+			level = "note"
+			msg += ". " + reviewNote
+		}
 		if f.Category == "" || f.Category == scanner.CategorySecurity || (f.Category == scanner.CategoryCode && f.CWE != "") {
 			props["security-severity"] = f.Severity.SecurityScore()
 		}
 		results = append(results, sarifResult{
 			RuleID:    f.RuleID,
 			RuleIndex: idx,
-			Level:     f.Severity.SARIFLevel(),
+			Level:     level,
 			Message:   sarifText{Text: msg},
 			Locations: []sarifLocation{sarifLocationOf(f)},
 			PartialFingerprints: map[string]string{

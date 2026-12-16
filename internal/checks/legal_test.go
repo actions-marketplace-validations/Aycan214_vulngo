@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -150,5 +151,17 @@ func TestRejectIgnored(t *testing.T) {
 	if !ok || f.Severity != scanner.SeverityHigh || !strings.Contains(f.Evidence, `after clicking "Reddet"`) ||
 		!strings.Contains(f.Evidence, "Google Analytics") || !strings.Contains(f.Evidence, "_ga") {
 		t.Errorf("reject-ignored: present=%v %s %q", ok, f.Severity, f.Evidence)
+	}
+}
+
+// ARIN answers without a top-level country: it is in the registrant's vCard.
+func TestRDAPRegistrantCountry(t *testing.T) {
+	var d rdapIP
+	body := `{"name":"DIGITALOCEAN-157-230-0-0","entities":[{"roles":["registrant"],"vcardArray":["vcard",[["version",{},"text","4.0"],["fn",{},"text","DigitalOcean, LLC"],["adr",{"label":"105 Edgeview Drive, Suite 425\nBroomfield\nCO\n80021\nUnited States"},"text",["","","","","","",""]]]]}]}`
+	if err := json.Unmarshal([]byte(body), &d); err != nil {
+		t.Fatal(err)
+	}
+	if name, country := d.registrant(); name != "DigitalOcean, LLC" || country != "United States" {
+		t.Errorf("registrant = %q, %q", name, country)
 	}
 }

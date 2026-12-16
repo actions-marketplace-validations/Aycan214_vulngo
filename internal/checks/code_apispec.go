@@ -64,6 +64,9 @@ func (apiSpecCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findi
 		}
 	}
 	if len(specs) == 0 {
+		if gen := specGenerator(r); gen != "" {
+			return nil, scanner.NotApplicable("the OpenAPI spec is generated from the code (" + gen + "), so there is no file to compare; scan the running API's URL to check it (vulngo reads /openapi.json and API reference pages)")
+		}
 		return nil, scanner.NotApplicable("no OpenAPI or Swagger file in the repository")
 	}
 
@@ -588,3 +591,24 @@ func skipRoute(p string) bool {
 }
 
 var undocumentedByNature = regexp.MustCompile(`^/(?:health|healthz|ready|readyz|live|livez|ping|metrics|status|favicon\.ico|robots\.txt|sitemap\.xml|docs|swagger|openapi|api-docs|redoc)\b`)
+
+// specGenerators build the OpenAPI document from the code at run time.
+var specGenerators = []struct{ eco, pkg string }{
+	{"npm", "@scalar/express-api-reference"}, {"npm", "@scalar/api-reference"}, {"npm", "@scalar/hono-api-reference"},
+	{"npm", "@scalar/nestjs-api-reference"}, {"npm", "@scalar/fastify-api-reference"}, {"npm", "@scalar/nextjs-api-reference"},
+	{"npm", "swagger-jsdoc"}, {"npm", "swagger-ui-express"}, {"npm", "@asteasolutions/zod-to-openapi"}, {"npm", "zod-openapi"},
+	{"npm", "@hono/zod-openapi"}, {"npm", "tsoa"}, {"npm", "@nestjs/swagger"}, {"npm", "@fastify/swagger"}, {"npm", "fastify-swagger"},
+	{"npm", "express-openapi"}, {"npm", "next-swagger-doc"}, {"npm", "trpc-openapi"},
+	{"pypi", "fastapi"}, {"pypi", "drf-spectacular"}, {"pypi", "drf-yasg"}, {"pypi", "flasgger"}, {"pypi", "apiflask"},
+	{"go", "github.com/swaggo/swag"}, {"maven", "springdoc-openapi-starter-webmvc-ui"}, {"composer", "darkaonline/l5-swagger"},
+}
+
+// specGenerator names the library that generates the project's spec, if any.
+func specGenerator(r *codebase.Repo) string {
+	for _, g := range specGenerators {
+		if r.HasDep(g.eco, g.pkg) {
+			return g.pkg
+		}
+	}
+	return ""
+}

@@ -239,3 +239,31 @@ func TestTokenInURLIgnoresAnalytics(t *testing.T) {
 		t.Errorf("only the site's own session ID in a URL counts: %q", f.Evidence)
 	}
 }
+
+// A code-first API (Scalar) publishes its spec only through its reference
+// page, at a path no list would guess.
+func TestEndpointsFindSpecThroughReferencePage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<html><head><title>App</title></head><body>hi</body></html>`)
+		case "/reference":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<html><body><script id="api-reference" data-url="/api/v1/spec-doc.json"></script><script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script></body></html>`)
+		case "/api/v1/spec-doc.json":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"openapi":"3.1.0","paths":{"/api/v1/plans":{"get":{}},"/api/v1/plans/{id}":{"delete":{}}}}`)
+		case "/api/v1/plans":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `[]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	got := ruleIDs(runChecks(t, newTarget(t, srv.URL, 1), Endpoints()))
+	if ev := got["endpoints.inventory"].Evidence; !strings.Contains(ev, "/api/v1/plans") {
+		t.Errorf("inventory must list the spec's GET paths: %q", ev)
+	}
+}

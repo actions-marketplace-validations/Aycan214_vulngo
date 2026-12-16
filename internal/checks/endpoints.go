@@ -56,13 +56,18 @@ var (
 
 var (
 	// API-looking paths in JavaScript and HTML: quoted, absolute or relative.
-	apiPathPattern  = regexp.MustCompile("[\"'`]((?:https?://[a-zA-Z0-9.-]+(?::\\d+)?)?/(?:api|v[0-9]|graphql|rest|ajax|wp-json|backend|services?)(?:/[A-Za-z0-9_\\-.${}:]*)*(?:\\?[A-Za-z0-9_\\-.=&%${}]*)?)[\"'`]")
-	templateParam   = regexp.MustCompile(`\$\{[^}]*\}|:[a-zA-Z_][a-zA-Z0-9_]*|\{[a-zA-Z_][a-zA-Z0-9_]*\}`)
-	endpointUnsafe  = regexp.MustCompile(`(?i)log-?out|sign-?out|delete|remove|destroy|unsubscribe|cancel|pay|purchase|checkout|confirm|approve|reject|reset|activate|send|transfer|withdraw|refund|charge|vote|follow|invite|import|sync|execute|trigger|webhook|callback|cron`)
-	idSegment       = regexp.MustCompile(`^(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24})$`)
-	monitorPattern  = regexp.MustCompile(`(?i)sentry|bugsnag|rollbar|datadoghq|datadog-rum|logrocket|newrelic|nr-data\.net|raygun|trackjs|honeybadger|appsignal|highlight\.io|elastic-apm|bugfender`)
-	default404      = regexp.MustCompile(`(?i)<center>nginx|<address>Apache|The requested URL was not found on this server|Cannot GET /|Whitelabel Error Page|Server Error in '/' Application|HTTP Error 404\.0|<title>404 Not Found</title>|<h1>Not Found</h1>`)
-	openAPIPaths    = []string{"/openapi.json", "/swagger.json", "/v3/api-docs", "/api-docs", "/swagger/v1/swagger.json"}
+	apiPathPattern = regexp.MustCompile("[\"'`]((?:https?://[a-zA-Z0-9.-]+(?::\\d+)?)?/(?:api|v[0-9]|graphql|rest|ajax|wp-json|backend|services?)(?:/[A-Za-z0-9_\\-.${}:]*)*(?:\\?[A-Za-z0-9_\\-.=&%${}]*)?)[\"'`]")
+	templateParam  = regexp.MustCompile(`\$\{[^}]*\}|:[a-zA-Z_][a-zA-Z0-9_]*|\{[a-zA-Z_][a-zA-Z0-9_]*\}`)
+	endpointUnsafe = regexp.MustCompile(`(?i)log-?out|sign-?out|delete|remove|destroy|unsubscribe|cancel|pay|purchase|checkout|confirm|approve|reject|reset|activate|send|transfer|withdraw|refund|charge|vote|follow|invite|import|sync|execute|trigger|webhook|callback|cron`)
+	idSegment      = regexp.MustCompile(`^(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24})$`)
+	monitorPattern = regexp.MustCompile(`(?i)sentry|bugsnag|rollbar|datadoghq|datadog-rum|logrocket|newrelic|nr-data\.net|raygun|trackjs|honeybadger|appsignal|highlight\.io|elastic-apm|bugfender`)
+	default404     = regexp.MustCompile(`(?i)<center>nginx|<address>Apache|The requested URL was not found on this server|Cannot GET /|Whitelabel Error Page|Server Error in '/' Application|HTTP Error 404\.0|<title>404 Not Found</title>|<h1>Not Found</h1>`)
+	openAPIPaths   = []string{"/openapi.json", "/swagger.json", "/v3/api-docs", "/api-docs", "/swagger/v1/swagger.json", "/api/openapi.json", "/api/v1/openapi.json", "/api/swagger.json", "/api-docs.json", "/swagger/doc.json", "/docs/openapi.json", "/reference/openapi.json", "/api/docs/openapi.json", "/docs-json", "/api-json"}
+	// API reference pages (Scalar, Swagger UI, Redoc) that load the spec
+	// from a URL or carry it inline.
+	apiDocsPages    = []string{"/docs", "/reference", "/api/docs", "/api/reference", "/api-reference", "/swagger", "/swagger-ui", "/redoc"}
+	specURLInPage   = regexp.MustCompile(`(?:data-url|spec-url|specUrl|\burl)\s*[=:]\s*["']([^"'\s]+\.json|[^"'\s]*(?:openapi|swagger|api-docs)[^"'\s]*)["']`)
+	inlineSpec      = regexp.MustCompile(`(?s)<script[^>]+id=["']api-reference["'][^>]*>(\{.*?\})</script>`)
 	scriptExtension = regexp.MustCompile(`(?i)\.(?:php|asp|aspx|jsp|cgi|pl|py)$`)
 	// formUnsafe: form handlers a GET might still run (sloppy scripts that
 	// don't check the method could send an empty mail or order).
@@ -159,11 +164,7 @@ func discoverEndpoints(ctx context.Context, t *scanner.Target) *endpointSet {
 				}
 			}
 		}
-		for _, p := range openAPIPaths {
-			r, err := t.Fetch(ctx, t.Resolve(p), 2<<20)
-			if err != nil || r.StatusCode != 200 {
-				continue
-			}
+		if body, ok := liveOpenAPI(ctx, t); ok {
 			var doc struct {
 				Paths    map[string]map[string]any `json:"paths"`
 				BasePath string                    `json:"basePath"`
@@ -171,24 +172,22 @@ func discoverEndpoints(ctx context.Context, t *scanner.Target) *endpointSet {
 					URL string `json:"url"`
 				} `json:"servers"`
 			}
-			if json.Unmarshal(r.Body, &doc) != nil {
-				continue
-			}
-			prefix := strings.TrimSuffix(doc.BasePath, "/")
-			if len(doc.Servers) > 0 && strings.HasPrefix(doc.Servers[0].URL, "/") {
-				prefix = strings.TrimSuffix(doc.Servers[0].URL, "/")
-			}
-			paths := make([]string, 0, len(doc.Paths))
-			for p := range doc.Paths {
-				paths = append(paths, p)
-			}
-			slices.Sort(paths)
-			for _, p := range paths {
-				if _, ok := doc.Paths[p]["get"]; ok {
-					add(t.Resolve(prefix+templateParam.ReplaceAllString(p, "1")), "GET", "openapi", true)
+			if json.Unmarshal(body, &doc) == nil {
+				prefix := strings.TrimSuffix(doc.BasePath, "/")
+				if len(doc.Servers) > 0 && strings.HasPrefix(doc.Servers[0].URL, "/") {
+					prefix = strings.TrimSuffix(doc.Servers[0].URL, "/")
+				}
+				paths := make([]string, 0, len(doc.Paths))
+				for p := range doc.Paths {
+					paths = append(paths, p)
+				}
+				slices.Sort(paths)
+				for _, p := range paths {
+					if _, ok := doc.Paths[p]["get"]; ok {
+						add(t.Resolve(prefix+templateParam.ReplaceAllString(p, "1")), "GET", "openapi", true)
+					}
 				}
 			}
-			break
 		}
 		order := map[string]int{"browser": 0, "openapi": 1, "script": 2, "form": 3}
 		slices.SortStableFunc(es.list, func(a, b endpoint) int { return order[a.source] - order[b.source] })
@@ -468,4 +467,43 @@ func pathQuery(raw string) string {
 		return u.Path
 	}
 	return u.Path + "?" + u.RawQuery
+}
+
+// liveOpenAPI finds the site's OpenAPI document: at a well-known path, or
+// through an API reference page (Scalar, Swagger UI, Redoc) that names its
+// URL or carries it inline. Code-first APIs (Scalar, swagger-jsdoc, tsoa,
+// NestJS) often publish it only there.
+func liveOpenAPI(ctx context.Context, t *scanner.Target) ([]byte, bool) {
+	isSpec := func(b []byte) bool {
+		var doc struct {
+			Paths map[string]any `json:"paths"`
+		}
+		return json.Unmarshal(b, &doc) == nil && len(doc.Paths) > 0
+	}
+	for _, p := range openAPIPaths {
+		if r, err := t.Fetch(ctx, t.Resolve(p), 2<<20); err == nil && r.StatusCode == 200 && isSpec(r.Body) {
+			return r.Body, true
+		}
+	}
+	for _, p := range apiDocsPages {
+		page := t.Resolve(p)
+		r, err := t.Fetch(ctx, page, 1<<20)
+		if err != nil || r.StatusCode != 200 {
+			continue
+		}
+		if m := inlineSpec.FindSubmatch(r.Body); m != nil && isSpec(m[1]) {
+			return m[1], true
+		}
+		for _, m := range specURLInPage.FindAllSubmatch(r.Body, 5) {
+			ref, err := url.Parse(string(m[1]))
+			if err != nil {
+				continue
+			}
+			u := mustURL(page).ResolveReference(ref).String()
+			if sr, err := t.Fetch(ctx, u, 2<<20); err == nil && sr.StatusCode == 200 && isSpec(sr.Body) {
+				return sr.Body, true
+			}
+		}
+	}
+	return nil, false
 }

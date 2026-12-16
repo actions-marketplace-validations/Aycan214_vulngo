@@ -34,6 +34,13 @@ archives:
         formats:
           - zip
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+  # The bare executables as well, under names without the version, so
+  # https://github.com/Aycan214/vulngo/releases/latest/download/vulngo_windows_amd64.exe
+  # always fetches the newest one: download, double-click, done.
+  - id: vulngo-binary
+    formats:
+      - binary
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
 
 checksum:
   name_template: checksums.txt
@@ -44,6 +51,8 @@ checksum:
 
 homebrew_casks:
   - name: vulngo
+    ids:
+      - vulngo-archive
     binaries:
       - vulngo
     skip_upload: "{{ if not .Env.HOMEBREW_TAP_GITHUB_TOKEN }}true{{ end }}"
@@ -56,6 +65,8 @@ homebrew_casks:
 
 scoops:
   - name: vulngo
+    ids:
+      - vulngo-archive
     skip_upload: "{{ if not .Env.HOMEBREW_TAP_GITHUB_TOKEN }}true{{ end }}"
     repository:
       owner: Aycan214
