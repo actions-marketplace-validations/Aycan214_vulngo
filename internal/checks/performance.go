@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -213,9 +214,52 @@ func shortURL(u string) string {
 		if hashRoute(p.Fragment) {
 			return p.Path + "#" + p.Fragment // a hash-router page: /#/login
 		}
-		return p.Path
+		return p.Path + pageQuery(p)
 	}
 	return u
+}
+
+// pageQuery keeps the first query parameter of a page URL, shortened, so
+// pages that differ only by it stay apart in reports (/watch?v=ZREiTVKUSio,
+// not "/watch, /watch, /watch"). Files (.jpg, .js) keep the path alone:
+// their query is cache-busting or resizing noise.
+func pageQuery(p *url.URL) string {
+	if p.RawQuery == "" || path.Ext(p.Path) != "" {
+		return ""
+	}
+	first, rest, more := strings.Cut(p.RawQuery, "&")
+	if len(first) > 32 {
+		first = first[:32] + "…"
+	}
+	if more && rest != "" {
+		return "?" + first + "&…"
+	}
+	return "?" + first
+}
+
+// assetLabel names a resource for evidence: its path on the scanned site,
+// its host and path elsewhere, so a third-party file is not mistaken for
+// the site's own (img.youtube.com/vi/…/hqdefault.jpg, not /vi/…).
+func assetLabel(siteHost, u string) string {
+	p, err := url.Parse(u)
+	if err != nil || p.Host == "" || registrableDomain(p.Hostname()) == registrableDomain(siteHost) {
+		return shortURL(u)
+	}
+	return p.Hostname() + shortURL(u)
+}
+
+// pageAssetLabel is assetLabel for a reference (possibly relative) found on
+// the page at pageURL.
+func pageAssetLabel(pageURL, ref string) string {
+	base, err := url.Parse(pageURL)
+	if err != nil {
+		return shortURL(ref)
+	}
+	u, err := base.Parse(ref)
+	if err != nil {
+		return shortURL(ref)
+	}
+	return assetLabel(base.Hostname(), u.String())
 }
 
 func joinLimited(items []string, n int) string {
@@ -301,7 +345,7 @@ func pageHints(ctx context.Context, t *scanner.Target) []scanner.Finding {
 					continue
 				}
 				if !tag.has("width") || !tag.has("height") {
-					noSize.add(sp.resp.URL, shortURL(src))
+					noSize.add(sp.resp.URL, pageAssetLabel(sp.resp.URL, src))
 				}
 				if u, ok := sp.page.resolve(src); ok && sp.page.sameSite(u) && !seen[u.String()] && len(images) < maxSizedImages {
 					seen[u.String()] = true
@@ -388,6 +432,11 @@ var (
 var cdnHeader = regexp.MustCompile(`(?i)^(?:cf-ray|x-amz-cf-id|x-amz-cf-pop|x-served-by|x-fastly-request-id|x-akamai[\w-]*|akamai-[\w-]+|x-vercel-id|x-nf-request-id|x-azure-ref|x-cdn|x-bunny[\w-]*|cdn-\w+|x-sucuri-id|x-iinfo|x-github-request-id|x-cache|fly-request-id|x-goog-[\w-]+|via)$`)
 var cdnValue = regexp.MustCompile(`(?i)cloudflare|cloudfront|fastly|akamai|varnish|vercel|netlify|bunny|sucuri|imperva|incapsula|google|azure|cdn77|keycdn|stackpath|gcore|edgecast`)
 
+// edgeServer is a Server header of a global edge network that doesn't name
+// its company: Google's front ends (YouTube, Gmail, Google Cloud load
+// balancers: ESF, gws, GSE, sffe, GFE) and Edgecast (ECAcc, ECS).
+var edgeServer = regexp.MustCompile(`(?i)^(?:esf|gws|gse|sffe|gfe(?:/[\w.]+)?|ecacc\b.*|ecs\b.*)$`)
+
 // deliveryHints reports a missing CDN, HTTP/3 and IPv6 (informational).
 func deliveryHints(ctx context.Context, t *scanner.Target, main *scanner.Response) []scanner.Finding {
 	var out []scanner.Finding
@@ -399,7 +448,7 @@ func deliveryHints(ctx context.Context, t *scanner.Target, main *scanner.Respons
 		if cdnHeader.MatchString(k) && (strings.ToLower(k) != "via" && strings.ToLower(k) != "x-cache" || cdnValue.MatchString(v)) {
 			cdn = true
 		}
-		if strings.EqualFold(k, "Server") && cdnValue.MatchString(v) {
+		if strings.EqualFold(k, "Server") && (cdnValue.MatchString(v) || edgeServer.MatchString(strings.TrimSpace(v))) {
 			cdn = true
 		}
 	}

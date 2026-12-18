@@ -67,15 +67,16 @@ func (cookiesCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findi
 		}
 		seen[c.Name] = true
 		sensitive := isSensitiveCookie(c.Name)
+		pref := !sensitive && isPreferenceCookie(c.Name)
 		evidence := describeCookie(c)
 
-		if https && !c.Secure {
+		if https && !c.Secure && !pref {
 			findings = append(findings, cookieFinding(ruleCookieSecure, resp.URL, evidence, c.Name, sensitive))
 		}
-		if !c.HttpOnly && !isCSRFCookie(c.Name) {
+		if !c.HttpOnly && !isCSRFCookie(c.Name) && !pref {
 			findings = append(findings, cookieFinding(ruleCookieHTTPOnly, resp.URL, evidence, c.Name, sensitive))
 		}
-		if c.SameSite == 0 {
+		if c.SameSite == 0 && !pref {
 			findings = append(findings, scanner.NewFinding(ruleCookieSameSite, resp.URL, evidence, c.Name))
 		}
 	}
@@ -87,7 +88,7 @@ func (cookiesCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findi
 }
 
 var ruleTokenInStorage = scanner.Rule{
-	ID: "cookies.token-in-storage", Title: "Session token kept in localStorage", Severity: scanner.SeverityMedium, CWE: "CWE-922", OWASP: "A04:2021",
+	ID: "cookies.token-in-storage", Title: "Session token kept in browser storage", Severity: scanner.SeverityMedium, CWE: "CWE-922", OWASP: "A04:2021",
 	Description: "The page keeps a login or API token in localStorage or sessionStorage. Every script on the page can read it, so a single XSS bug or a compromised third-party script steals the session; unlike an HttpOnly cookie, it can't be protected from JavaScript.",
 	Remediation: "Keep session tokens in a Secure, HttpOnly, SameSite cookie set by the server; if a client SDK needs storage (Supabase, Firebase), keep a strict Content-Security-Policy and few third-party scripts, and use short-lived tokens.",
 }
@@ -95,6 +96,10 @@ var ruleTokenInStorage = scanner.Rule{
 // sdkStorage recognises auth SDKs that store their session in web storage
 // by design.
 var sdkStorage = regexp.MustCompile(`(?i)^sb-.*-auth-token|^supabase\.auth|^firebase:authUser|^@@auth0spajs@@|^msal\.|^oidc\.|^CognitoIdentityServiceProvider\.`)
+
+// widgetStorage recognises anonymous chat/support widget session keys that are
+// not login or API credentials (ignored unless the value is a JWT).
+var widgetStorage = regexp.MustCompile(`(?i)(?:^|[_.-])(?:ai_?chat|chat_?session|chat_?widget|tawk|intercom|crisp|zendesk|hubspot|drift|freshchat|livechat)(?:[_.-]|$)`)
 
 // tokensInStorage reports web storage keys holding tokens on rendered pages.
 func tokensInStorage(ctx context.Context, t *scanner.Target) (scanner.Finding, bool) {
@@ -109,6 +114,9 @@ func tokensInStorage(ctx context.Context, t *scanner.Target) (scanner.Finding, b
 			continue
 		}
 		for _, it := range sp.rendered.Storage {
+			if !it.JWT && widgetStorage.MatchString(it.Key) {
+				continue
+			}
 			k := it.Area + "." + it.Key
 			if it.JWT {
 				k += " (JWT)"
@@ -144,7 +152,7 @@ var ruleCookieScriptSession = scanner.Rule{
 // reported by cookies.httponly-missing already).
 func scriptCookies(ctx context.Context, t *scanner.Target, server []*http.Cookie) []scanner.Finding {
 	resp, _ := t.Main(ctx)
-	if resp == nil || !resp.IsHTML() || browserFor(t).b == nil {
+	if resp == nil || !resp.IsHTML() || browserFor(ctx, t).b == nil {
 		return nil
 	}
 	s, err := siteCrawl(ctx, t)
@@ -209,7 +217,22 @@ func describeCookie(c *http.Cookie) string {
 
 var sensitiveCookieHints = []string{"sess", "sid", "auth", "token", "jwt", "login", "remember", "identity", "connect.sid"}
 
+// analyticsCookie matches known marketing/analytics cookies whose names
+// happen to contain words like "identity" or "session" (for example Adobe
+// Experience Cloud's kndctr_*_AdobeOrg_identity).
+var analyticsCookie = regexp.MustCompile(`(?i)^(?:kndctr_|amcv_|amcvs_|s_ecid|ajs_|_ga|_gid|_gcl_|_fbp|_fbc|__hstc|__hssc|hubspotutk|mp_|_hj)`)
+
+// preferenceCookie matches non-security UI preference cookies (language,
+// locale, geoip, currency, theme, consent banner state) that frontend scripts
+// legitimately read and that carry no login or session authority.
+var preferenceCookie = regexp.MustCompile(`(?i)(?:^|[_.-])(?:lang|language|locale|geoip|country|region|currency|theme|timezone|tz|dark_?mode|consent|cookie_?banner|cookieconsent|optanon\w*)(?:[_.-]|$)`)
+
+func isPreferenceCookie(name string) bool { return preferenceCookie.MatchString(name) }
+
 func isSensitiveCookie(name string) bool {
+	if analyticsCookie.MatchString(name) {
+		return false
+	}
 	n := strings.ToLower(name)
 	for _, hint := range sensitiveCookieHints {
 		if strings.Contains(n, hint) {

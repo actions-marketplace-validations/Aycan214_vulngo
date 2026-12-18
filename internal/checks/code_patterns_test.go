@@ -120,3 +120,23 @@ func TestCodeSuppressionAndSamples(t *testing.T) {
 		t.Errorf("prose in a string is not configuration: %v", got["config.db-tls-disabled"])
 	}
 }
+
+func TestSQLVariableAssignedQueries(t *testing.T) {
+	dir := writeRepo(t, map[string]string{
+		"src/dvwa.php": "<?php\n$id = $_GET['id'];\n$query = \"SELECT first_name FROM users WHERE user_id = '$id';\";\n$result = mysqli_query($GLOBALS[\"___mysqli_ston\"], $query);\n",
+		"src/safe.php": "<?php\n$query = \"SELECT first_name FROM users WHERE user_id = ?\";\n$result = $pdo->query($query);\n",
+		"src/app.js":   "function find(req, res) {\n  const q = \"SELECT * FROM users WHERE name = '\" + req.body.name + \"'\";\n  db.sequelize.query(q);\n}\nfunction safe(req, res) {\n  const q = \"SELECT * FROM users WHERE name = $1\";\n  db.query(q, [req.body.name]);\n}\n",
+		"src/app.py":   "def find(request):\n    q = f\"SELECT * FROM users WHERE id = '{request.args['id']}'\"\n    cursor.execute(q)\ndef safe(request):\n    q = \"SELECT * FROM users WHERE id = %s\"\n    cursor.execute(q, (request.args['id'],))\n",
+		"src/db.go":    "func find(r *http.Request) {\n\tq := fmt.Sprintf(\"SELECT * FROM users WHERE id = '%s'\", r.FormValue(\"id\"))\n\tdb.Query(q)\n}\nfunc safe(r *http.Request) {\n\tq := \"SELECT * FROM users WHERE id = $1\"\n\tdb.Query(q, r.FormValue(\"id\"))\n}\n",
+	})
+	got := byRule(runCode(t, dir, SQL()))["sql.string-built"]
+	want := "src/app.js:3 src/app.py:3 src/db.go:3 src/dvwa.php:4"
+	if loc := locations(got); loc != want {
+		t.Fatalf("sql.string-built locations = %q, want %q", loc, want)
+	}
+	for _, f := range got {
+		if f.Severity != scanner.SeverityHigh {
+			t.Errorf("%s:%d expected high severity (tainted from request), got %s", f.URL, f.Line, f.Severity)
+		}
+	}
+}

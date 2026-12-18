@@ -106,7 +106,7 @@
    "remediation": "Oturum ve kimlik çerezlerini ön yüz kodundan değil, sunucudan `HttpOnly; Secure; SameSite=Lax` ile ayarlayın. Ön yüzün token'a ihtiyacı varsa bellekte tutulan kısa ömürlü bir token tercih edin."
   },
   "cookies.token-in-storage": {
-   "title": "Oturum token'ı localStorage'da tutuluyor",
+   "title": "Oturum token'ı tarayıcı deposunda tutuluyor",
    "description": "Sayfa bir giriş veya API token'ını localStorage ya da sessionStorage'da tutuyor. Sayfadaki her betik onu okuyabilir; tek bir XSS hatası veya ele geçirilmiş üçüncü taraf betik oturumu çalar. HttpOnly çerezin aksine JavaScript'ten korunamaz.",
    "remediation": "Oturum token'larını sunucunun ayarladığı Secure, HttpOnly, SameSite bir çerezde tutun; bir istemci SDK'sı depolama gerektiriyorsa (Supabase, Firebase) sıkı bir Content-Security-Policy kullanın, üçüncü taraf betikleri az tutun ve kısa ömürlü token'lar kullanın."
   },

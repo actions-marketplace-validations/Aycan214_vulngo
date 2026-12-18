@@ -20,12 +20,25 @@ func startBrowser(t *testing.T, opts Options) *Browser {
 	if _, err := Find(opts.ExecPath); err != nil {
 		t.Skipf("no browser installed: %v", err)
 	}
-	b, err := Start(opts)
+	b, err := Start(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("start browser: %v", err)
 	}
 	t.Cleanup(b.Close)
 	return b
+}
+
+func TestStartRespectsCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	b, err := Start(ctx, Options{})
+	if b != nil {
+		b.Close()
+		t.Fatalf("expected nil browser when context is cancelled")
+	}
+	if err != context.Canceled {
+		t.Fatalf("Start(cancelled): got %v, want context.Canceled", err)
+	}
 }
 
 const spa = `<!doctype html><html><head><title>Shell</title><meta name="viewport" content="width=device-width"></head>

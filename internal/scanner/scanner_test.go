@@ -301,3 +301,38 @@ func TestApplySuppressions(t *testing.T) {
 		t.Error("globMatch")
 	}
 }
+
+func TestIsTLSProtocolError(t *testing.T) {
+	if !IsTLSProtocolError(errors.New("tls: server selected unsupported protocol version 301")) {
+		t.Error("expected legacy TLS protocol version error to be recognized")
+	}
+	if !IsTLSProtocolError(errors.New("remote error: tls: handshake failure")) {
+		t.Error("expected TLS handshake failure to be recognized")
+	}
+	if IsTLSProtocolError(errors.New("dial tcp: connection refused")) {
+		t.Error("connection refused must not be treated as a TLS protocol error")
+	}
+}
+
+func TestSortFindingsPrioritizesImpact(t *testing.T) {
+	fs := []Finding{
+		{RuleID: "accessibility.form-label-missing", Severity: SeverityMedium, Category: CategoryAccessibility},
+		{RuleID: "vitals.lcp-slow", Severity: SeverityMedium, Category: CategoryPerformance},
+		{RuleID: "exposure.directory-listing", Severity: SeverityMedium, Category: CategorySecurity},
+		{RuleID: "runtime.js-errors", Severity: SeverityMedium, Category: CategoryQuality},
+		{RuleID: "seo.noindex", Severity: SeverityHigh, Category: CategorySEO},
+	}
+	SortFindings(fs)
+	want := []string{
+		"seo.noindex",
+		"exposure.directory-listing",
+		"runtime.js-errors",
+		"vitals.lcp-slow",
+		"accessibility.form-label-missing",
+	}
+	for i, w := range want {
+		if fs[i].RuleID != w {
+			t.Fatalf("position %d: got %s, want %s", i, fs[i].RuleID, w)
+		}
+	}
+}

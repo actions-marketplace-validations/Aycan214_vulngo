@@ -28,13 +28,13 @@ func (s browserState) unavailable() error {
 
 // browserFor starts the shared browser on first use. It lives until the scan
 // ends (Target.Close).
-func browserFor(t *scanner.Target) browserState {
+func browserFor(ctx context.Context, t *scanner.Target) browserState {
 	v, _ := t.Memo("browser", func() (any, error) {
 		mode := t.BrowserMode()
 		if mode == "off" {
 			return browserState{reason: "browser mode is off (--browser off); drop the flag to run these checks"}, nil
 		}
-		b, err := browser.Start(browser.Options{
+		b, err := browser.Start(ctx, browser.Options{
 			ExecPath:     t.BrowserPath(),
 			TargetHost:   t.URL.Host,
 			TargetScheme: t.URL.Scheme,
@@ -46,6 +46,9 @@ func browserFor(t *scanner.Target) browserState {
 			Tabs:         scanner.BrowserTabs,
 		})
 		if err != nil {
+			if ctx.Err() != nil {
+				return browserState{err: ctx.Err()}, nil
+			}
 			reason := "the browser did not start: " + strings.TrimPrefix(err.Error(), browser.ErrStartFailed.Error()+" ") +
 				". Run `vulngo install-browser` to get vulngo's own copy (Chrome for Testing, about 100 MB), or pass --browser-path"
 			if errors.Is(err, browser.ErrNotFound) {
@@ -71,7 +74,7 @@ func renderPage(ctx context.Context, t *scanner.Target, rawURL string, measure b
 
 // renderWith renders rawURL with the given options, once per scan and option set.
 func renderWith(ctx context.Context, t *scanner.Target, rawURL string, ro browser.RenderOptions) (*browser.Page, error) {
-	st := browserFor(t)
+	st := browserFor(ctx, t)
 	if st.b == nil {
 		return nil, st.unavailable()
 	}

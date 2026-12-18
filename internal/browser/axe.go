@@ -23,11 +23,20 @@ const axeRun = `(async () => {
     rules: { region: { enabled: false } },
     resultTypes: ['violations'],
   });
+  // DOMParser builds an inert document: no scripts run, nothing loads.
+  const textOf = (html) => {
+    try { return (new DOMParser().parseFromString(html || '', 'text/html').body.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40); }
+    catch (e) { return ''; }
+  };
   return JSON.stringify(r.violations.map((v) => ({
     id: v.id, impact: v.impact || 'minor', help: v.help, url: v.helpUrl,
     wcag: v.tags.filter((t) => /^wcag\d{3,4}$/.test(t)),
     count: v.nodes.length,
     targets: v.nodes.slice(0, 3).map((n) => n.target.join(' ')),
+    samples: v.id !== 'color-contrast' ? undefined : v.nodes.slice(0, 25).map((n) => {
+      const d = ((n.any || [])[0] || {}).data || {};
+      return { text: textOf(n.html), ratio: Number(d.contrastRatio) || 0, fg: d.fgColor || '', bg: d.bgColor || '', need: parseFloat(d.expectedContrastRatio) || 4.5 };
+    }),
   })));
 })()`
 
@@ -40,6 +49,8 @@ type AxeViolation struct {
 	WCAG    []string `json:"wcag"` // tags like wcag143 (empty: best practice)
 	Count   int      `json:"count"`
 	Targets []string `json:"targets"` // CSS selectors of the first elements
+	// Samples are the failing text, ratio and colours of color-contrast.
+	Samples []ContrastIssue `json:"samples,omitempty"`
 }
 
 // runAxe injects axe-core into the page and returns its violations. CDP

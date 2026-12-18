@@ -106,6 +106,82 @@ func lineComment(src string, i int, starters []string) bool {
 	return false
 }
 
+// StringSpans returns the [start, end) byte ranges of the string literals in
+// code, which must already have its comments blanked (File.Code). Like
+// StripComments it is a lexer-free approximation, so it errs on the side of
+// "not a string": an unterminated literal is left out (a stray quote or
+// backtick, say in a regular expression literal, must not hide the rest of
+// the line or file), and ${...} inside a template literal is code.
+func StringSpans(lang, code string) [][2]int {
+	st, ok := styles[lang]
+	if !ok {
+		return nil
+	}
+	var spans [][2]int
+	n := len(code)
+	for i := 0; i < n; {
+		c := code[i]
+		switch {
+		case st.triple && i+2 < n && (c == '"' || c == '\'') && code[i+1] == c && code[i+2] == c:
+			end := strings.Index(code[i+3:], string([]byte{c, c, c}))
+			if end < 0 {
+				return spans
+			}
+			spans = append(spans, [2]int{i, i + 3 + end + 3})
+			i += 3 + end + 3
+		case c == '"' || (c == '\'' && st.singleStr) || (c == '`' && st.backtick):
+			raw := lang == "go" && c == '`'
+			j := skipString(code, i, c, raw)
+			if j-1 <= i || j > n || code[j-1] != c {
+				i = max(j, i+1) // unterminated: not a string
+				continue
+			}
+			if c == '`' && !raw {
+				spans = append(spans, templateParts(code, i, j)...)
+			} else {
+				spans = append(spans, [2]int{i, j})
+			}
+			i = j
+		default:
+			i++
+		}
+	}
+	return spans
+}
+
+// templateParts splits a JS template literal [from, to) around its ${...}
+// interpolations, which are code.
+func templateParts(code string, from, to int) [][2]int {
+	var out [][2]int
+	start := from
+	for k := from + 1; k < to-1; k++ {
+		if code[k] == '\\' {
+			k++
+			continue
+		}
+		if code[k] != '$' || code[k+1] != '{' {
+			continue
+		}
+		out = append(out, [2]int{start, k})
+		depth := 0
+		for k++; k < to-1; k++ {
+			if code[k] == '{' {
+				depth++
+			} else if code[k] == '}' {
+				depth--
+				if depth == 0 {
+					break
+				}
+			}
+		}
+		start = k + 1
+	}
+	if start < to {
+		out = append(out, [2]int{start, to})
+	}
+	return out
+}
+
 // skipString returns the index just past the string literal starting at i.
 func skipString(src string, i int, quote byte, raw bool) int {
 	n := len(src)

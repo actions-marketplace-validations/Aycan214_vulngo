@@ -209,7 +209,27 @@
 
   // Web storage: key names only, and whether a value has a token's shape
   // (a JWT, or a long random string under a token-like key). Values never
-  // leave the page.
+  // leave the page. A token-like key alone is not enough: YouTube keeps a
+  // Chromecast device name under "yt-remote-session-name", and many apps
+  // keep settings under "auth*" or "session*" keys. The value (or a string
+  // inside a JSON wrapper) must look random: no spaces, 20+ characters,
+  // letters and digits, and a spread of characters like a generated secret.
+  const entropy = (s) => {
+    const freq = {};
+    for (const c of s) freq[c] = (freq[c] || 0) + 1;
+    let e = 0;
+    for (const k in freq) { const p = freq[k] / s.length; e -= p * Math.log2(p); }
+    return e;
+  };
+  const tokenShaped = (s) => /^[A-Za-z0-9._~+\/=-]{20,}$/.test(s) && /[A-Za-z]/.test(s) && /\d/.test(s) && entropy(s) >= 3;
+  const tokenCandidates = (val) => {
+    const out = [val.replace(/^"|"$/g, '')];
+    try {
+      const j = JSON.parse(val);
+      if (j && typeof j === 'object') for (const v of Object.values(j)) if (typeof v === 'string') out.push(v);
+    } catch (e) { /* not JSON */ }
+    return out;
+  };
   const storage = [];
   for (const [area, store] of [['localStorage', window.localStorage], ['sessionStorage', window.sessionStorage]]) {
     try {
@@ -218,7 +238,7 @@
         const val = String(store.getItem(key) || '');
         const jwt = /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/.test(val);
         const tokenKey = /token|jwt|auth|session|access|refresh|bearer|credential|api[_-]?key|secret/i.test(key);
-        if (jwt || (tokenKey && val.length >= 16)) storage.push({area, key: key.slice(0, 80), jwt});
+        if (jwt || (tokenKey && tokenCandidates(val).some(tokenShaped))) storage.push({area, key: key.slice(0, 80), jwt});
       }
     } catch (e) { /* storage blocked */ }
   }

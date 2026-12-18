@@ -587,9 +587,26 @@ func IsCertificateError(err error) bool {
 	return errors.As(err, &verr) || errors.As(err, &unknown) || errors.As(err, &host) || errors.As(err, &invalid)
 }
 
+// IsTLSProtocolError reports whether err is a TLS protocol or handshake
+// negotiation failure (for example a server that only accepts deprecated
+// TLS 1.0/1.1).
+func IsTLSProtocolError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var recErr tls.RecordHeaderError
+	if errors.As(err, &recErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unsupported protocol version") ||
+		strings.Contains(msg, "protocol version not supported") ||
+		strings.Contains(msg, "handshake failure")
+}
+
 // Preflight fetches the main page so an unreachable target fails fast with a
-// clear error instead of every check failing. Certificate errors are not fatal:
-// the TLS check reports them as findings.
+// clear error instead of every check failing. Certificate and TLS protocol
+// errors are not fatal: the TLS check reports them as findings.
 func Preflight(ctx context.Context, t *Target) error {
 	if t.opts.Repo != "" {
 		if _, err := t.Codebase(ctx); err != nil {
@@ -600,7 +617,7 @@ func Preflight(ctx context.Context, t *Target) error {
 		return nil
 	}
 	_, err := t.Main(ctx)
-	if err == nil || IsCertificateError(err) {
+	if err == nil || IsCertificateError(err) || IsTLSProtocolError(err) {
 		return nil
 	}
 	return fmt.Errorf("cannot reach %s: %w", t.URL, err)

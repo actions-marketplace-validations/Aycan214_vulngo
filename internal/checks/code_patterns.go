@@ -198,14 +198,14 @@ var sqlPatterns = []langPattern{
 	// JS/TS: a raw query function called with a template literal that interpolates.
 	{jsLangs, regexp.MustCompile(`\.(?:query|execute|raw|\$queryRawUnsafe|\$executeRawUnsafe|unsafe|whereRaw|orderByRaw|havingRaw|selectRaw|joinRaw)\(\s*` + "`" + `[^` + "`" + `]*` + sqlWords + `[^` + "`" + `]*\$\{`), nil},
 	// JS/TS: string concatenation.
-	{jsLangs, regexp.MustCompile(`\.(?:query|execute|raw|whereRaw|orderByRaw|\$queryRawUnsafe|\$executeRawUnsafe)\(\s*["'][^"'\n]*` + sqlWords + `[^"'\n]*["']\s*\+\s*[\w$]`), nil},
+	{jsLangs, regexp.MustCompile(`\.(?:query|execute|raw|whereRaw|orderByRaw|\$queryRawUnsafe|\$executeRawUnsafe)\(\s*(?:"[^"\n]*` + sqlWords + `[^"\n]*"|'[^'\n]*` + sqlWords + `[^'\n]*')\s*\+\s*[\w$]`), nil},
 	// Python: f-strings, % formatting, + and .format() passed to execute/raw.
-	{[]string{"py"}, regexp.MustCompile(`\.(?:execute|executemany|executescript|raw|extra)\(\s*f["'][^"'\n]*` + sqlWords + `[^"'\n]*\{`), nil},
-	{[]string{"py"}, regexp.MustCompile(`\.(?:execute|executemany|raw)\(\s*["'][^"'\n]*` + sqlWords + `[^"'\n]*["']\s*(?:%\s*[\w(]|\+\s*\w|\.format\()`), nil},
-	{[]string{"py"}, regexp.MustCompile(`\btext\(\s*f["'][^"'\n]*` + sqlWords + `[^"'\n]*\{`), nil},
+	{[]string{"py"}, regexp.MustCompile(`\.(?:execute|executemany|executescript|raw|extra)\(\s*f(?:"[^"\n]*` + sqlWords + `[^"\n]*\{|'[^'\n]*` + sqlWords + `[^'\n]*\{)`), nil},
+	{[]string{"py"}, regexp.MustCompile(`\.(?:execute|executemany|raw)\(\s*(?:"[^"\n]*` + sqlWords + `[^"\n]*"|'[^'\n]*` + sqlWords + `[^'\n]*')\s*(?:%\s*[\w(]|\+\s*\w|\.format\()`), nil},
+	{[]string{"py"}, regexp.MustCompile(`\btext\(\s*f(?:"[^"\n]*` + sqlWords + `[^"\n]*\{|'[^'\n]*` + sqlWords + `[^'\n]*\{)`), nil},
 	// PHP: variables interpolated or concatenated into a query.
-	{[]string{"php"}, regexp.MustCompile(`(?:mysqli_query\(\s*\$\w+\s*,|->query\(|->exec\(|DB::(?:select|statement|unprepared|raw)\(|->(?:whereRaw|selectRaw|orderByRaw|havingRaw)\()\s*"[^"\n]*` + sqlWords + `[^"\n]*\$\w`), nil},
-	{[]string{"php"}, regexp.MustCompile(`(?:mysqli_query\(\s*\$\w+\s*,|->query\(|->exec\(|DB::(?:select|statement|unprepared|raw)\(|->(?:whereRaw|selectRaw|orderByRaw|havingRaw)\()\s*['"][^'"\n]*` + sqlWords + `[^'"\n]*['"]\s*\.\s*\$`), nil},
+	{[]string{"php"}, regexp.MustCompile(`(?:mysqli_query\(\s*[^,\n]+,|->query\(|->exec\(|DB::(?:select|statement|unprepared|raw)\(|->(?:whereRaw|selectRaw|orderByRaw|havingRaw)\()\s*"[^"\n]*` + sqlWords + `[^"\n]*\$\w`), nil},
+	{[]string{"php"}, regexp.MustCompile(`(?:mysqli_query\(\s*[^,\n]+,|->query\(|->exec\(|DB::(?:select|statement|unprepared|raw)\(|->(?:whereRaw|selectRaw|orderByRaw|havingRaw)\()\s*(?:"[^"\n]*` + sqlWords + `[^"\n]*"|'[^'\n]*` + sqlWords + `[^'\n]*')\s*\.\s*\$`), nil},
 	// Go: fmt.Sprintf or + into Query/Exec.
 	{[]string{"go"}, regexp.MustCompile(`\.(?:Query|QueryRow|Exec|QueryContext|QueryRowContext|ExecContext|Raw|Select|Get)\(\s*(?:ctx\s*,\s*|&\w+\s*,\s*)?fmt\.Sprintf\(\s*"[^"\n]*` + sqlWords), nil},
 	{[]string{"go"}, regexp.MustCompile(`\.(?:Query|QueryRow|Exec|QueryContext|QueryRowContext|ExecContext|Raw)\(\s*(?:ctx\s*,\s*)?"[^"\n]*` + sqlWords + `[^"\n]*"\s*\+\s*\w`), nil},
@@ -215,6 +215,54 @@ var sqlPatterns = []langPattern{
 	{[]string{"cs"}, regexp.MustCompile(`(?:new\s+SqlCommand|FromSqlRaw|ExecuteSqlRaw|ExecuteSqlRawAsync|ExecuteSqlCommand|SqlQueryRaw)\(\s*(?:\$"[^"\n]*` + sqlWords + `[^"\n]*\{|"[^"\n]*` + sqlWords + `[^"\n]*"\s*\+)`), nil},
 	// Ruby: string interpolation in where / find_by_sql.
 	{[]string{"rb"}, regexp.MustCompile(`\.(?:where|find_by_sql|execute|order|select|having|joins)\(\s*"[^"\n]*` + sqlWords + `?[^"\n]*#\{`), nil},
+}
+
+// sqlVarCalls matches raw SQL calls that receive a query variable (e.g.
+// $query = "SELECT ... $id"; mysqli_query($db, $query);) so 2-line SQL
+// assembly is caught alongside inline calls. Capture group 1 is the variable.
+var sqlVarCalls = []langPattern{
+	{jsLangs, regexp.MustCompile(`\.(?:query|execute|raw|\$queryRawUnsafe|\$executeRawUnsafe|unsafe|whereRaw|orderByRaw|havingRaw|selectRaw|joinRaw)\(\s*([A-Za-z_$][\w$]*)\s*[,)]`), nil},
+	{[]string{"py"}, regexp.MustCompile(`\.(?:execute|executemany|executescript|raw|extra)\(\s*([A-Za-z_]\w*)\s*[,)]`), nil},
+	{[]string{"php"}, regexp.MustCompile(`(?:mysqli_query\(\s*[^,\n]+,\s*|->query\(\s*|->exec\(\s*|DB::(?:select|statement|unprepared|raw)\(\s*|->(?:whereRaw|selectRaw|orderByRaw|havingRaw)\(\s*)(\$[A-Za-z_]\w*)\s*[,)]`), nil},
+	{[]string{"go"}, regexp.MustCompile(`\.(?:Query|QueryRow|Exec|QueryContext|QueryRowContext|ExecContext|Raw|Select|Get)\(\s*(?:ctx\s*,\s*|&\w+\s*,\s*)?([A-Za-z_]\w*)\s*[,)]`), nil},
+	{[]string{"java", "kotlin", "scala"}, regexp.MustCompile(`\.(?:createQuery|createNativeQuery|executeQuery|executeUpdate|prepareStatement|execute|queryForList|queryForObject|update)\(\s*([A-Za-z_]\w*)\s*[,)]`), nil},
+	{[]string{"cs"}, regexp.MustCompile(`(?:new\s+SqlCommand|FromSqlRaw|ExecuteSqlRaw|ExecuteSqlRawAsync|ExecuteSqlCommand|SqlQueryRaw)\(\s*([A-Za-z_]\w*)\s*[,)]`), nil},
+	{[]string{"rb"}, regexp.MustCompile(`\.(?:where|find_by_sql|execute|order|select|having|joins)\(\s*([A-Za-z_]\w*)\s*[,)]`), nil},
+}
+
+// dynamicSQLByLang matches an assignment RHS that builds a SQL string with
+// interpolation, concatenation or string formatting (never a static query).
+var dynamicSQLByLang = map[string]*regexp.Regexp{
+	"js":   regexp.MustCompile("(?:`[^`]*" + sqlWords + "[^`]*\\$\\{|(?:\"[^\"\\n]*" + sqlWords + "[^\"\\n]*\"|'[^'\\n]*" + sqlWords + "[^'\\n]*')\\s*\\+\\s*[\\w$])"),
+	"py":   regexp.MustCompile(`(?:f(?:"[^"\n]*` + sqlWords + `[^"\n]*\{|'[^'\n]*` + sqlWords + `[^'\n]*\{)|(?:"[^"\n]*` + sqlWords + `[^"\n]*"|'[^'\n]*` + sqlWords + `[^'\n]*')\s*(?:%\s*[\w(]|\+\s*\w|\.format\())`),
+	"php":  regexp.MustCompile(`(?:"[^"\n]*` + sqlWords + `[^"\n]*\$\w|(?:"[^"\n]*` + sqlWords + `[^"\n]*"|'[^'\n]*` + sqlWords + `[^'\n]*')\s*\.\s*\$)`),
+	"go":   regexp.MustCompile(`(?:fmt\.Sprintf\(\s*"[^"\n]*` + sqlWords + `|"[^"\n]*` + sqlWords + `[^"\n]*"\s*\+\s*\w)`),
+	"java": regexp.MustCompile(`(?:"[^"\n]*` + sqlWords + `[^"\n]*"\s*\+\s*\w|\$"[^"\n]*` + sqlWords + `[^"\n]*\{)`),
+	"rb":   regexp.MustCompile(`"[^"\n]*` + sqlWords + `[^"\n]*#\{`),
+}
+
+// varBuiltDynamicSQL reports whether varName was assigned a dynamically
+// assembled SQL string within the enclosing function before callLine.
+func varBuiltDynamicSQL(lang string, lines []string, callLine int, varName string) bool {
+	fl := flowLang(lang)
+	dyn := dynamicSQLByLang[fl]
+	if dyn == nil || varName == "" {
+		return false
+	}
+	funcStart := funcStartPat[fl]
+	from := max(0, callLine-40)
+	for i := callLine - 2; i >= from; i-- {
+		if i < 0 || i >= len(lines) {
+			continue
+		}
+		if names, rhs := assignment(lang, lines[i]); len(names) > 0 && slices.Contains(names, varName) {
+			return dyn.MatchString(rhs)
+		}
+		if funcStart != nil && funcStart.MatchString(lines[i]) {
+			break
+		}
+	}
+	return false
 }
 
 type sqlCheck struct{ codeMarker }
@@ -237,6 +285,22 @@ func (sqlCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding, 
 	// With the flow analysis, a query that request data reaches is high; one
 	// built from other variables (column names, constants) is medium.
 	var hits []sinkHit
+	seen := map[string]bool{}
+	addHit := func(f *codebase.File, line int, args string) {
+		key := fmt.Sprintf("%s:%d", f.Path, line)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		src, tainted := flowFrom(f, line, args)
+		h := sinkHit{codeHit: codeHit{file: f, line: line}, sev: scanner.SeverityMedium, fromSrc: src, what: "SQL"}
+		if tainted {
+			h.sev = scanner.SeverityHigh
+		} else {
+			h.note = "built from variables: make sure none of them comes from the request"
+		}
+		hits = append(hits, h)
+	}
 	for _, p := range sqlPatterns {
 		for _, f := range r.Source(p.langs...) {
 			code := f.Code()
@@ -250,14 +314,32 @@ func (sqlCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding, 
 				if open := strings.IndexByte(code[start:loc[1]], '('); open >= 0 {
 					args = callArgs(code, start+open)
 				}
-				src, tainted := flowFrom(f, line, args)
-				h := sinkHit{codeHit: codeHit{file: f, line: line}, sev: scanner.SeverityMedium, fromSrc: src, what: "SQL"}
-				if tainted {
-					h.sev = scanner.SeverityHigh
-				} else {
-					h.note = "built from variables: make sure none of them comes from the request"
+				addHit(f, line, args)
+			}
+		}
+	}
+	for _, p := range sqlVarCalls {
+		for _, f := range r.Source(p.langs...) {
+			code := f.Code()
+			var lines []string
+			for _, m := range p.re.FindAllStringSubmatchIndex(code, 20) {
+				start := m[0]
+				if code[start] == '\n' {
+					start++
 				}
-				hits = append(hits, h)
+				line := f.Line(start)
+				varName := code[m[2]:m[3]]
+				if lines == nil {
+					lines = strings.Split(code, "\n")
+				}
+				if !varBuiltDynamicSQL(f.Lang, lines, line, varName) {
+					continue
+				}
+				args := varName
+				if open := strings.IndexByte(code[start:m[1]], '('); open >= 0 {
+					args = callArgs(code, start+open)
+				}
+				addHit(f, line, args)
 			}
 		}
 	}

@@ -70,7 +70,7 @@ func consentChoices(ctx context.Context, t *scanner.Target, s *site, pageURL str
 		}
 	}
 
-	if t.ConsentTest() && browserFor(t).b != nil {
+	if t.ConsentTest() && browserFor(ctx, t).b != nil {
 		p, err := renderWith(ctx, t, pageURL, browser.RenderOptions{ClickReject: true})
 		if err == nil && p.RejectClicked != "" {
 			if f, ok := rejectIgnored(pageURL, p); ok {

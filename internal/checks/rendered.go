@@ -109,7 +109,7 @@ func (vitalsCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 	if p == nil {
 		return nil, errNotHTML
 	}
-	if st := browserFor(t); st.b == nil {
+	if st := browserFor(ctx, t); st.b == nil {
 		return nil, st.unavailable()
 	}
 	// Measure after the crawl, so the measured loads don't share the CPU
@@ -168,7 +168,7 @@ func measureMedian(ctx context.Context, t *scanner.Target, u string, opts browse
 	repeat := opts
 	repeat.Screenshot = false
 	for i := 1; i < t.VitalsRuns() && ctx.Err() == nil; i++ {
-		if p, err := browserFor(t).b.Render(ctx, u, repeat); err == nil {
+		if p, err := browserFor(ctx, t).b.Render(ctx, u, repeat); err == nil {
 			pages = append(pages, p)
 		}
 	}
@@ -438,12 +438,20 @@ func (contrastCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Find
 	seen := map[string]bool{}
 	for _, sp := range rendered {
 		checked += sp.rendered.ContrastChecked
-		if sp.rendered.ContrastFailing == 0 {
+		// axe-core sees what is really painted behind the text (images,
+		// gradients, overlapping siblings) and leaves text it can't judge
+		// for review; vulngo's own measurement walks up the parents only. So
+		// axe decides where it ran, and the own measurement is the fallback.
+		n, samples := sp.rendered.ContrastFailing, sp.rendered.Contrast
+		if sp.rendered.AxeRan {
+			n, _, samples = axeResult(sp.rendered, "color-contrast")
+		}
+		if n == 0 {
 			continue
 		}
-		failing += sp.rendered.ContrastFailing
+		failing += n
 		pages = append(pages, sp.resp.URL)
-		for _, c := range sp.rendered.Contrast {
+		for _, c := range samples {
 			if !seen[c.Text] && len(examples) < 3 {
 				seen[c.Text] = true
 				examples = append(examples, fmt.Sprintf("%q %.2f:1 (%s on %s, needs %.1f:1)", c.Text, c.Ratio, c.FG, c.BG, c.Need))
@@ -573,7 +581,7 @@ func renderedSite(ctx context.Context, t *scanner.Target) (*site, []sitePage, er
 	if p == nil {
 		return nil, nil, errNotHTML
 	}
-	if st := browserFor(t); st.b == nil {
+	if st := browserFor(ctx, t); st.b == nil {
 		return nil, nil, st.unavailable()
 	}
 	s, err := siteCrawl(ctx, t)

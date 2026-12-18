@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/Aycan214/vulngo/internal/browser"
 	"github.com/Aycan214/vulngo/internal/scanner"
 )
 
@@ -102,6 +104,22 @@ func (i *a11yIssue) add(pageURL, example string) {
 	}
 }
 
+// addN records n occurrences on a page at once (from axe-core).
+func (i *a11yIssue) addN(pageURL string, n int, examples []string) {
+	if n <= 0 {
+		return
+	}
+	if len(i.pages) == 0 || i.pages[len(i.pages)-1] != pageURL {
+		i.pages = append(i.pages, pageURL)
+	}
+	i.count += n
+	for _, e := range examples {
+		if e != "" && len(i.examples) < 3 && !slices.Contains(i.examples, e) {
+			i.examples = append(i.examples, e)
+		}
+	}
+}
+
 func (i *a11yIssue) evidence(noun string, total int) string {
 	ev := fmt.Sprintf("%d %s on %s", i.count, noun, pageList(i.pages, total))
 	if len(i.examples) > 0 {
@@ -125,7 +143,11 @@ func (accessibilityCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner
 	var img, label, button, link, zoom, iframe, tabindex a11yIssue
 	visible := s.visiblePages()
 	for _, sp := range visible {
-		auditPage(sp.page, sp.resp.URL, &img, &label, &button, &link, &zoom, &iframe, &tabindex)
+		var ax *browser.Page
+		if sp.rendered != nil && sp.rendered.AxeRan {
+			ax = sp.rendered
+		}
+		auditPage(sp.page, sp.resp.URL, ax, &img, &label, &button, &link, &zoom, &iframe, &tabindex)
 	}
 
 	total := len(visible)
@@ -145,10 +167,32 @@ func (accessibilityCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner
 	return findings, ctx.Err()
 }
 
-func auditPage(p *page, pageURL string, img, label, button, link, zoom, iframe, tabindex *a11yIssue) {
+// auditPage checks one page. ax is the page's browser render when axe-core
+// ran on it: axe computes accessible names the way screen readers do and
+// skips what CSS hides, so it decides the name and alt rules there; the
+// HTML-only rules below are the fallback without a browser.
+func auditPage(p *page, pageURL string, ax *browser.Page, img, label, button, link, zoom, iframe, tabindex *a11yIssue) {
+	if ax != nil {
+		for _, r := range []struct {
+			issue *a11yIssue
+			ids   []string
+		}{
+			{img, []string{"image-alt", "input-image-alt"}},
+			{label, []string{"label", "select-name"}},
+			{button, []string{"button-name", "input-button-name"}},
+			{link, []string{"link-name"}},
+			{iframe, []string{"frame-title"}},
+		} {
+			n, targets, _ := axeResult(ax, r.ids...)
+			r.issue.addN(pageURL, n, targets)
+		}
+	}
 	for _, tag := range p.tags {
 		if hidden(tag.attrs) {
 			continue
+		}
+		if ax != nil && tag.name != "meta" {
+			continue // the name and alt rules came from axe-core
 		}
 		switch tag.name {
 		case "img":
@@ -183,12 +227,12 @@ func auditPage(p *page, pageURL string, img, label, button, link, zoom, iframe, 
 		}
 	}
 	for _, a := range p.anchors {
-		if _, ok := a.attrs["href"]; ok && !hidden(a.attrs) && accessibleName(a.attrs, a.inner) == "" {
+		if _, ok := a.attrs["href"]; ax == nil && ok && !hidden(a.attrs) && accessibleName(a.attrs, a.inner) == "" {
 			link.add(pageURL, a.attrs["href"])
 		}
 	}
 	for _, b := range p.buttons {
-		if !hidden(b.attrs) && accessibleName(b.attrs, b.inner) == "" {
+		if ax == nil && !hidden(b.attrs) && accessibleName(b.attrs, b.inner) == "" {
 			button.add(pageURL, describeElement("button", b.attrs))
 		}
 	}

@@ -53,7 +53,7 @@ func (keyboardCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Find
 	if p == nil {
 		return nil, errNotHTML
 	}
-	if st := browserFor(t); st.b == nil {
+	if st := browserFor(ctx, t); st.b == nil {
 		return nil, st.unavailable()
 	}
 	urls := []string{main.URL}

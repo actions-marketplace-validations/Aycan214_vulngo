@@ -143,12 +143,49 @@ func (indexingCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Find
 		analytics = deferredAnalytics(ctx, t, s)
 	}
 	if !analytics {
+		// Large sites measure with their own endpoints (YouTube's
+		// /youtubei/v1/log_event and /api/stats/qoe) instead of a vendor.
+		analytics = firstPartyTelemetry(t, s)
+	}
+	if !analytics {
 		findings = append(findings, scanner.NewFinding(ruleAnalyticsMissing, main.URL, fmt.Sprintf("no analytics script or request on %d crawled page(s)", total), ""))
 	}
 	return findings, ctx.Err()
 }
 
 var analyticsID = regexp.MustCompile(`\b(?:G|GTM|AW)-[A-Z0-9]{6,12}\b|\bUA-\d{4,10}-\d{1,4}\b|\bphc_[A-Za-z0-9]{20,}`)
+
+// telemetryPath is a path a site's own analytics posts to. Generic names
+// such as /events or /log are left out: they are as often ordinary APIs.
+var telemetryPath = regexp.MustCompile(`(?i)/(?:log_?event|logevents?|telemetry|beacon|ptracking|pagead/viewthroughconversion|g/collect|collect|track(?:ing)?|analytics|rum|pixel)(?:[/?.]|$)|/api/stats/`)
+
+// firstPartyTelemetry reports whether the rendered pages sent requests to
+// the site's own analytics endpoints (same registrable domain).
+func firstPartyTelemetry(t *scanner.Target, s *site) bool {
+	own := registrableDomain(t.URL.Hostname())
+	for _, sp := range s.pages {
+		if sp.rendered == nil {
+			continue
+		}
+		for _, r := range sp.rendered.Requests {
+			// Background requests only: a page such as a shop's /track
+			// order-tracking page is a Document, not telemetry.
+			switch r.Type {
+			case "XHR", "Fetch", "Ping", "Image", "Other":
+			default:
+				continue
+			}
+			u, err := url.Parse(r.URL)
+			if err != nil || registrableDomain(u.Hostname()) != own {
+				continue
+			}
+			if telemetryPath.MatchString(u.Path) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // deferredAnalytics looks for analytics that loads late: a measurement ID or
 // an analytics loader in the page data or in the site's own scripts.
@@ -284,7 +321,7 @@ func robotsBlocksAssets(ctx context.Context, t *scanner.Target, s *site) (scanne
 			}
 		}
 		for _, u := range assets {
-			if !strings.EqualFold(u.Host, t.URL.Host) || seen[u.String()] {
+			if !strings.EqualFold(u.Host, t.URL.Host) || seen[u.String()] || strings.HasPrefix(u.Path, "/cdn-cgi/") {
 				continue
 			}
 			seen[u.String()] = true

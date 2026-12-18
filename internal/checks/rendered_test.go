@@ -2,6 +2,7 @@ package checks
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -92,7 +93,7 @@ func TestBrowserUnavailable(t *testing.T) {
 	}
 	for _, c := range cases {
 		target, _ := scanner.NewTarget("https://example.com/", scanner.Options{Browser: c.mode, BrowserPath: c.path})
-		err := browserFor(target).unavailable()
+		err := browserFor(context.Background(), target).unavailable()
 		// Without a browser the checks could not run (they do apply), and
 		// the reason says how to fix it.
 		if errors.Is(err, scanner.ErrUnavailable) != c.skipped || errors.Is(err, scanner.ErrNotApplicable) {

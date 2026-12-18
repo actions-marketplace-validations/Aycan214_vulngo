@@ -187,6 +187,23 @@
   " ⚠️ *verify before changing code*": " ⚠️ *kodu değiştirmeden önce doğrulayın*",
   "⚠️ %d finding(s) are marked *verify before changing code*: ": "⚠️ %d bulgu *kodu değiştirmeden önce doğrulayın* olarak işaretli: ",
   " (%d more to verify by hand; they don't fail the gate)": " (elle doğrulanması gereken %d bulgu daha var; bunlar kapıyı düşürmez)",
-  "vulngo could not see the whole picture here (the protection may live in code it can't follow). Check it by hand before changing code; don't hand it to an agent to fix blindly.": "vulngo burada resmin tamamını göremedi (koruma, izleyemediği bir kodda olabilir). Kodu değiştirmeden önce elle kontrol edin; körü körüne düzeltmesi için bir ajana vermeyin."
+  "vulngo could not see the whole picture here (the protection may live in code it can't follow). Check it by hand before changing code; don't hand it to an agent to fix blindly.": "vulngo burada resmin tamamını göremedi (koruma, izleyemediği bir kodda olabilir). Kodu değiştirmeden önce elle kontrol edin; körü körüne düzeltmesi için bir ajana vermeyin.",
+  "Click to filter findings by this category": "Bulguları bu kategoriye göre filtrelemek için tıklayın",
+  "Tip: Click any category or severity card to filter the findings below.": "İpucu: Aşağıdaki bulguları filtrelemek için herhangi bir kategoriye veya önem kartına tıklayın.",
+  "Click to filter by severity": "Önem derecesine göre filtrelemek için tıklayın",
+  "%d issue(s)": "%d sorun",
+  "%d info": "%d bilgi",
+  "Expand all": "Tümünü aç",
+  "Collapse all": "Tümünü kapat",
+  "All": "Tümü",
+  "Search findings by title, URL, or rule...": "Başlık, URL veya kural ile bulgularda ara...",
+  "Search findings": "Bulguları ara",
+  "All severities": "Tüm önemler",
+  "Hide info": "Bilgileri gizle",
+  "No findings match the selected filters.": "Seçili filtrelere uyan bulgu yok.",
+  "Reset filters": "Filtreleri sıfırla",
+  "Tip: Save an interactive report with category & severity filters using --html report.html": "İpucu: Kategorilere ve önem derecesine göre filtrelenebilir detaylı rapor için --html rapor.html ekleyin",
+  "Start here — top priorities": "Önce bunları düzelt — en önemli sorunlar",
+  "Highest-impact issues to fix first. Click any item to jump to its details and fix.": "İlk olarak çözülmesi gereken en yüksek etkili sorunlar. Detayına ve çözümüne gitmek için tıklayın."
  }
 }

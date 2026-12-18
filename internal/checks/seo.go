@@ -131,6 +131,16 @@ func (seoCheck) Rules() []scanner.Rule {
 		ruleDuplicateTitle, ruleDuplicateDescription, ruleH1Missing, ruleCanonical, ruleSitemapInvalid, ruleHashRouting, ruleUncrawlableLinks}
 }
 
+// phoneViewport reports whether the start page, rendered in the browser's
+// phone profile, has a viewport tag.
+func phoneViewport(s *site) bool {
+	if s == nil || len(s.pages) == 0 || s.pages[0].rendered == nil {
+		return false
+	}
+	_, ok := s.pages[0].page.meta("viewport")
+	return ok
+}
+
 func (seoCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding, error) {
 	main, p, err := mainPage(ctx, t)
 	if err != nil {
@@ -243,7 +253,10 @@ func (seoCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding, 
 		add(f)
 	}
 
-	if _, ok := p.meta("viewport"); !ok {
+	// The HTML fetched above is what a desktop client gets. Sites that serve
+	// phones another version by user agent (YouTube) or add the tag with
+	// JavaScript have it in the phone render; only both missing is a finding.
+	if _, ok := p.meta("viewport"); !ok && !phoneViewport(s) {
 		add(scanner.NewFinding(ruleViewportMissing, main.URL, `no <meta name="viewport">`, ""))
 	}
 	if html := p.find("html"); len(html) > 0 && strings.TrimSpace(html[0].attr("lang")) == "" {

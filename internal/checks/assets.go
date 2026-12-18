@@ -117,7 +117,7 @@ func (assetsCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 				continue
 			}
 			seen[img.Src] = true
-			label := shortURL(img.Src)
+			label := pageAssetLabel(sp.resp.URL, img.Src)
 			natural := float64(img.NaturalW * img.NaturalH)
 			needed := float64(img.DisplayW) * dpr * float64(img.DisplayH) * dpr
 			if natural > 0 && needed < natural {

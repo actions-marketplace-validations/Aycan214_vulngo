@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"html"
 	"net/url"
 	"regexp"
@@ -302,6 +303,10 @@ func fetchAll(ctx context.Context, t *scanner.Target, urls []string, maxBody int
 }
 
 // mainPage returns the parsed main page, or nil when it is not HTML.
+// When a WAF or bot-protection wall returned a challenge interstitial instead
+// of the site itself, mainPage returns scanner.Unavailable so page checks
+// report "skipped" rather than false findings (such as seo.noindex) against
+// the challenge page.
 func mainPage(ctx context.Context, t *scanner.Target) (*scanner.Response, *page, error) {
 	main, err := t.Main(ctx)
 	if err != nil {
@@ -310,7 +315,58 @@ func mainPage(ctx context.Context, t *scanner.Target) (*scanner.Response, *page,
 	if !main.IsHTML() {
 		return main, nil, nil
 	}
+	if reason := botChallengeReason(main); reason != "" {
+		return nil, nil, scanner.Unavailable(reason)
+	}
 	return main, parsePage(main.URL, main.Body), nil
+}
+
+// botChallengeReason reports why resp is a WAF/CDN bot-challenge interstitial
+// rather than the target's real HTML page, or "" for normal pages.
+func botChallengeReason(resp *scanner.Response) string {
+	if resp == nil {
+		return ""
+	}
+	// Explicit challenge headers set by CDNs/WAFs (zero false positives).
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Cf-Mitigated")), "challenge") {
+		return "bot protection (Cloudflare) returned a challenge page instead of the site; scan a staging URL or allowlist the scanner"
+	}
+	if v := strings.ToLower(strings.TrimSpace(resp.Header.Get("X-Amzn-Waf-Action"))); v == "challenge" || v == "captcha" {
+		return "bot protection (AWS WAF) returned a challenge page instead of the site; scan a staging URL or allowlist the scanner"
+	}
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("X-Datadome")), "protected") && (resp.StatusCode == 403 || resp.StatusCode == 429) {
+		return "bot protection (DataDome) returned a challenge page instead of the site; scan a staging URL or allowlist the scanner"
+	}
+
+	low := strings.ToLower(string(resp.Body[:min(len(resp.Body), 16<<10)]))
+	blocked := resp.StatusCode == 403 || resp.StatusCode == 429 || resp.StatusCode == 503 || resp.StatusCode == 202
+	// Known WAF challenge body markers on blocked responses.
+	if blocked {
+		for _, m := range []struct{ needle, vendor string }{
+			{"/cdn-cgi/challenge-platform", "Cloudflare"},
+			{"cf-browser-verification", "Cloudflare"},
+			{"attention required! | cloudflare", "Cloudflare"},
+			{"_incapsula_resource", "Imperva"},
+			{"geo.captcha-delivery.com", "DataDome"},
+			{"/_px/captcha", "PerimeterX"},
+			{"awswaf.com/challenge", "AWS WAF"},
+			{"verify you are human", "WAF/bot protection"},
+			{"checking your browser", "WAF/bot protection"},
+		} {
+			if strings.Contains(low, m.needle) {
+				return fmt.Sprintf("bot protection (%s) returned a challenge page (HTTP %d) instead of the site; scan a staging URL or allowlist the scanner", m.vendor, resp.StatusCode)
+			}
+		}
+	}
+	// Tiny linkless meta-refresh + noindex interstitials (used by JS/cookie
+	// challenge walls that answer HTTP 200 or 403 before redirecting).
+	if len(resp.Body) < 16<<10 &&
+		strings.Contains(low, `http-equiv="refresh"`) &&
+		strings.Contains(low, "noindex") &&
+		!strings.Contains(low, "<a ") {
+		return fmt.Sprintf("bot protection returned a meta-refresh challenge page (HTTP %d) instead of the site; scan a staging URL or allowlist the scanner", resp.StatusCode)
+	}
+	return ""
 }
 
 // stagingLabels clearly mark a non-production host; previewLabels add looser

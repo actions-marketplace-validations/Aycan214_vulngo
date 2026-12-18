@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Aycan214/vulngo/internal/browser"
 	"github.com/Aycan214/vulngo/internal/scanner"
 )
 
@@ -17,7 +18,9 @@ var ruleWCAG = scanner.Rule{
 }
 
 // axeCovered lists axe-core rules that vulngo's own checks already report
-// (they also work without a browser), so they are not reported twice.
+// (they also work without a browser), so they are not reported twice. Where
+// axe ran, the accessibility and contrast checks take these rules' results
+// from axe (see axeResult) and keep their own HTML audit as the fallback.
 var axeCovered = map[string]bool{
 	"color-contrast": true, "image-alt": true, "input-image-alt": true, "label": true, "select-name": true,
 	"button-name": true, "link-name": true, "meta-viewport": true, "meta-viewport-large": true, "frame-title": true,
@@ -46,6 +49,20 @@ type axeIssue struct {
 }
 
 var impactRank = map[string]int{"minor": 0, "moderate": 1, "serious": 2, "critical": 3}
+
+// axeResult sums the given axe-core rules on a rendered page: how many
+// elements failed, example selectors and (for color-contrast) samples.
+func axeResult(p *browser.Page, ids ...string) (count int, targets []string, samples []browser.ContrastIssue) {
+	for _, v := range p.Axe {
+		if !slices.Contains(ids, v.ID) {
+			continue
+		}
+		count += v.Count
+		targets = append(targets, v.Targets...)
+		samples = append(samples, v.Samples...)
+	}
+	return count, targets, samples
+}
 
 func (wcagCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding, error) {
 	s, rendered, err := renderedSite(ctx, t)

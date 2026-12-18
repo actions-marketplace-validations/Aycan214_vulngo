@@ -192,7 +192,7 @@ func TestAccessibilityAudit(t *testing.T) {
 <script>document.write('<img src="/from-js.png">')</script>
 </body></html>`))
 	var img, label, button, link, zoom, iframe, tabindex a11yIssue
-	auditPage(p, "https://example.com/", &img, &label, &button, &link, &zoom, &iframe, &tabindex)
+	auditPage(p, "https://example.com/", nil, &img, &label, &button, &link, &zoom, &iframe, &tabindex)
 
 	checks := []struct {
 		name     string

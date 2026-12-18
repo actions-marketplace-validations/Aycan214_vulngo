@@ -31,11 +31,15 @@ const keyboardStep = `(() => {
   if (!el || el === document.body || el === document.documentElement) return JSON.stringify({none: true});
   const pick = s => [s.outlineStyle, s.outlineWidth, s.outlineColor, s.boxShadow, s.borderTopColor, s.borderBottomColor,
     s.borderBottomWidth, s.backgroundColor, s.color, s.textDecorationLine, s.transform, s.opacity].join('|');
-  let id = '';
-  if (el.id) id = '#' + el.id; else {
-    const parts = []; let n = el;
-    while (n && n.nodeType === 1 && parts.length < 5) { let i = 1, s = n; while ((s = s.previousElementSibling)) i++; parts.unshift(n.tagName.toLowerCase() + ':nth-child(' + i + ')'); n = n.parentElement; }
-    id = parts.join('>');
+  // Identify each visited DOM node by object reference (WeakMap), not by a
+  // truncated CSS path, so identical repeated cards (pricing plans, product
+  // tiles) never collide and trigger a false keyboard trap.
+  const ids = (window.__vulngoTabIds = window.__vulngoTabIds || new WeakMap());
+  let id = ids.get(el);
+  if (!id) {
+    window.__vulngoTabSeq = (window.__vulngoTabSeq || 0) + 1;
+    id = 'el#' + window.__vulngoTabSeq;
+    ids.set(el, id);
   }
   const parent = el.parentElement;
   const f = pick(getComputedStyle(el)), pf = parent ? pick(getComputedStyle(parent)) : '';
@@ -54,6 +58,8 @@ const keyboardStep = `(() => {
 // keyboardSetup stops transitions (a fading outline would read as "no
 // indicator") and counts what a keyboard user would visit.
 const keyboardSetup = `(() => {
+  window.__vulngoTabIds = new WeakMap();
+  window.__vulngoTabSeq = 0;
   const st = document.createElement('style');
   st.textContent = '*,*::before,*::after{transition:none!important;animation:none!important}';
   document.head.appendChild(st);

@@ -170,10 +170,40 @@ func worst(findings []Finding) Severity {
 	return w
 }
 
-// SortFindings orders findings by severity (most severe first), then rule, then URL.
+// categoryRank orders categories by practical launch impact so that within
+// the same severity, concrete security/runtime/privacy issues appear ahead of
+// polish items (instead of alphabetical by rule ID putting accessibility first).
+func categoryRank(c Category) int {
+	switch c {
+	case CategorySecurity, CategoryCode:
+		return 1
+	case CategoryQuality:
+		return 2
+	case CategoryPrivacy:
+		return 3
+	case CategorySEO:
+		return 4
+	case CategoryPerformance:
+		return 5
+	case CategoryDomain:
+		return 6
+	case CategoryMobile:
+		return 7
+	case CategoryAccessibility:
+		return 8
+	default:
+		return 9
+	}
+}
+
+// SortFindings orders findings by severity (most severe first), then category
+// impact priority, then rule, then URL.
 func SortFindings(fs []Finding) {
 	slices.SortStableFunc(fs, func(a, b Finding) int {
 		if c := cmp.Compare(b.Severity, a.Severity); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(categoryRank(a.Category), categoryRank(b.Category)); c != 0 {
 			return c
 		}
 		if c := cmp.Compare(a.RuleID, b.RuleID); c != 0 {

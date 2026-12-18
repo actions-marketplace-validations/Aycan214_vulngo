@@ -338,7 +338,7 @@ func pageSources(s *site) []asset {
 // the budget, or when the render ended up on another host (a login redirect).
 func renderForCrawl(ctx context.Context, t *scanner.Target, host string, urls []string, budget *int) []*browser.Page {
 	out := make([]*browser.Page, len(urls))
-	if browserFor(t).b == nil {
+	if browserFor(ctx, t).b == nil {
 		return out
 	}
 	n := min(len(urls), *budget)

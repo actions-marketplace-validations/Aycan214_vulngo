@@ -74,9 +74,18 @@ type sink struct {
 	safe      *regexp.Regexp // sanitizers in the arguments or on the line
 	source    *regexp.Regexp // narrower request sources (server-only for SSRF)
 	needsFlow bool           // report only when request data reaches the sink
-	rule      scanner.Rule
-	base      scanner.Severity // severity without request data
-	what      string
+	// markup marks template syntax (v-html, {!! !!}, |safe), which is real
+	// inside a string too (a Vue template in a backtick literal, Flask's
+	// render_template_string). Other sinks are calls: inside a string they
+	// are text (a rule description, a regular expression), not code.
+	markup bool
+	// call requires a "(" after the match: Go's template.HTML is a sink
+	// only as a conversion, template.HTML(s); as a field or return type it
+	// is a declaration.
+	call bool
+	rule scanner.Rule
+	base scanner.Severity // severity without request data
+	what string
 }
 
 var (
@@ -154,14 +163,14 @@ var injectionSinks = []sink{
 var xssSinks = []sink{
 	// Escaping turned off in frameworks and templates.
 	{langs: []string{"js", "ts"}, re: regexp.MustCompile(`dangerouslySetInnerHTML\s*=\s*\{\{\s*__html\s*:`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "dangerouslySetInnerHTML"},
-	{langs: []string{"js", "ts", "html"}, re: regexp.MustCompile(`\bv-html\s*=`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "v-html"},
-	{langs: []string{"js", "ts", "html"}, re: regexp.MustCompile(`\{@html\b`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "{@html}"},
+	{langs: []string{"js", "ts", "html"}, re: regexp.MustCompile(`\bv-html\s*=`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "v-html", markup: true},
+	{langs: []string{"js", "ts", "html"}, re: regexp.MustCompile(`\{@html\b`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "{@html}", markup: true},
 	{langs: []string{"js", "ts"}, re: regexp.MustCompile(`\bbypassSecurityTrust(?:Html|Script|Style|Url|ResourceUrl)\b`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "bypassSecurityTrust"},
-	{langs: []string{"php", "html"}, re: regexp.MustCompile(`\{!!`), safe: regexp.MustCompile(`csrf_field|method_field|json_encode|@json|Js::from|\bQrCode\b|svg\(|__\(|trans\(`), rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "Blade {!! !!}"},
-	{langs: []string{"html", "py"}, re: regexp.MustCompile(`\|\s*safe\b|\bmark_safe\b|\{%\s*autoescape\s+(?:off|false)|\bMarkup\b`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "|safe / mark_safe"},
-	{langs: []string{"html"}, re: regexp.MustCompile(`\|\s*raw\b`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "Twig |raw"},
-	{langs: []string{"rb"}, re: regexp.MustCompile(`<%==|\.html_safe\b|(?:^|[^.\w])raw\b`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "html_safe / raw"},
-	{langs: []string{"go"}, re: regexp.MustCompile(`\btemplate\.(?:HTML|JS|URL|HTMLAttr)\b`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "template.HTML"},
+	{langs: []string{"php", "html"}, re: regexp.MustCompile(`\{!!`), safe: regexp.MustCompile(`csrf_field|method_field|json_encode|@json|Js::from|\bQrCode\b|svg\(|__\(|trans\(`), rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "Blade {!! !!}", markup: true},
+	{langs: []string{"html", "py"}, re: regexp.MustCompile(`\|\s*safe\b|\bmark_safe\b|\{%\s*autoescape\s+(?:off|false)|\bMarkup\b`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "|safe / mark_safe", markup: true},
+	{langs: []string{"html"}, re: regexp.MustCompile(`\|\s*raw\b`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "Twig |raw", markup: true},
+	{langs: []string{"rb"}, re: regexp.MustCompile(`<%==|\.html_safe\b|(?:^|[^.\w])raw\b`), safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "html_safe / raw", markup: true},
+	{langs: []string{"go"}, re: regexp.MustCompile(`\btemplate\.(?:HTML|JS|URL|HTMLAttr)\b`), call: true, safe: xssSafe, rule: ruleXSSRaw, base: scanner.SeverityMedium, what: "template.HTML"},
 
 	// Request or URL data written into the page.
 	{langs: jsTS, re: regexp.MustCompile(`\.(?:innerHTML|outerHTML)\s*\+?=|\bdocument\.(?:write|writeln)\b|\.insertAdjacentHTML\b|\$\([^)]*\)\.(?:html|append|prepend|after|before|replaceWith)\b`), safe: xssSafe, needsFlow: true, rule: ruleXSSDOM, what: "HTML sink"},
@@ -199,6 +208,12 @@ func findSinks(r *codebase.Repo, sinks []sink) map[string][]sinkHit {
 				start := loc[0]
 				if code[start] == '\n' {
 					start++ // the pattern's boundary character ended the previous line
+				}
+				if !s.markup && f.InString(start) {
+					continue // the call's name inside a string is text, not a call
+				}
+				if s.call && !strings.HasPrefix(strings.TrimLeft(code[loc[1]:min(len(code), loc[1]+8)], " \t"), "(") {
+					continue // a type in a declaration, not a conversion
 				}
 				line := f.Line(start)
 				args := sinkArgs(code, loc[1])

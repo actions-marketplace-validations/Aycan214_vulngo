@@ -49,6 +49,9 @@ type File struct {
 	text  string
 	code  string
 	lines []int
+
+	spansOnce sync.Once
+	spans     [][2]int // string literals in code, sorted
 }
 
 // Repo is an indexed repository.
@@ -302,6 +305,17 @@ func (f *File) Text() string {
 func (f *File) Code() string {
 	f.load()
 	return f.code
+}
+
+// InString reports whether a byte offset of Code lies inside a string
+// literal. A call written inside a string (help text, a rule description, a
+// regular expression's source) is not a call: code checks use this to skip
+// such matches. Interpolations in template literals (${...}) count as code.
+func (f *File) InString(offset int) bool {
+	f.load()
+	f.spansOnce.Do(func() { f.spans = StringSpans(f.Lang, f.code) })
+	i := sort.Search(len(f.spans), func(k int) bool { return f.spans[k][1] > offset })
+	return i < len(f.spans) && f.spans[i][0] <= offset
 }
 
 func (f *File) load() {

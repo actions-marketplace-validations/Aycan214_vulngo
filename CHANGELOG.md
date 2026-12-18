@@ -6,6 +6,40 @@ change flags or report fields.
 
 ## [Unreleased]
 
+### Fewer false alarms on large sites (tested on YouTube and a React site)
+- The phone profile now looks like a phone to the server: an Android Chrome
+  user agent, mobile client hints and touch, as Lighthouse uses. Sites that
+  pick their mobile version from the user agent (YouTube, many news and shop
+  sites) were measured as their desktop site squeezed onto a 412 px screen,
+  which produced "scrolls sideways", "no viewport" and "tap targets" findings
+  phone visitors never see. `seo.viewport-missing` also accepts a viewport
+  tag in the phone render (served by user agent or added by JavaScript).
+- Where axe-core ran in the browser, it now decides image alt text, form
+  labels, button and link names, frame titles and text contrast. vulngo's
+  HTML-only audit, kept for scans without a browser, could not see CSS: it
+  counted fields hidden by a stylesheet, and judged contrast against the
+  page colour when the text sat on an image or a sliding indicator painted
+  by a sibling element.
+- `cookies.token-in-storage` needs a value that looks like a token (a JWT,
+  or a random string of 20+ characters, also inside a JSON wrapper), not just
+  a key named "session" or "auth": YouTube's Chromecast device name was
+  reported as a session token. The title now says browser storage, as the
+  rule covers sessionStorage too.
+- Google's front ends (`Server: ESF`, `gws`, `GSE`, `sffe`, `GFE`) and
+  Edgecast count as a CDN, and a site's own analytics endpoints
+  (`/log_event`, `/api/stats/`, `/collect`, ...) count as analytics.
+- Code checks skip a call's name inside a string (rule text, help text, the
+  source of a regular expression); template syntax such as `v-html` in a
+  string is still reported. Go's `template.HTML` is reported as a
+  conversion, not as a field or return type.
+
+### Reports
+- Pages that differ only by their query keep it in the evidence
+  (`/watch?v=ZREiTVKUSio`, not "/watch, /watch, /watch").
+- Third-party resources show their host (`img.youtube.com/vi/.../hqdefault.jpg`),
+  so they are not mistaken for the site's own files.
+- The release workflow pins goreleaser-action to a commit.
+
 ## [v0.3.0] — 2026-12-15
 
 ### Windows: download and run
