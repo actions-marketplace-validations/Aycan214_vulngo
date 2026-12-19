@@ -12,6 +12,9 @@ vulngo-reports/
 vulngo-report-*.html
 vulngo-report-*.json
 vulngo-report-*.sarif
+# Reports saved under other names in the project root (scans of other
+# people's sites must not end up in the public repository)
+/vulngo-*.html
 smoke/
 smoke-repo/
 coverage.out

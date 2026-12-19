@@ -137,6 +137,23 @@ func TestBotChallengeDetection(t *testing.T) {
 			want: true,
 		},
 		{
+			// A language home: noindex on the redirect page itself, refresh to
+			// another path. v0.3.1 took it for a wall and skipped the scan.
+			name: "language redirect home is not a wall",
+			resp: &scanner.Response{URL: "https://shop.example/", StatusCode: 200, Header: http.Header{}, Body: []byte(`<!doctype html><html lang="tr"><head><title>Mağaza</title><meta name="robots" content="noindex, follow"><meta http-equiv="refresh" content="0; url=/tr/"></head><body>Yönlendiriliyorsunuz…</body></html>`)},
+			want: false,
+		},
+		{
+			name: "refresh to another site is not a wall",
+			resp: &scanner.Response{URL: "https://old.example/", StatusCode: 200, Header: http.Header{}, Body: []byte(`<html><head><meta name="robots" content="noindex"><meta http-equiv="refresh" content="0;URL='https://new.example/'"></head><body></body></html>`)},
+			want: false,
+		},
+		{
+			name: "wall reloading the same page with a token",
+			resp: &scanner.Response{URL: "https://shop.example/Products", StatusCode: 200, Header: http.Header{}, Body: []byte(`<html><head><meta name="robots" content="noindex"><meta content="1;url=/Products?__chl_tk=9f8e7d" http-equiv='refresh'></head><body><noscript>Enable JavaScript</noscript></body></html>`)},
+			want: true,
+		},
+		{
 			name: "real staging page with noindex and links",
 			resp: &scanner.Response{StatusCode: 200, Header: http.Header{}, Body: []byte(`<html><head><title>Staging</title><meta name="robots" content="noindex"></head><body><nav><a href="/about">About</a></nav><h1>Hello</h1></body></html>`)},
 			want: false,

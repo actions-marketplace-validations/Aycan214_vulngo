@@ -1,8 +1,10 @@
 package scanner
 
 import (
-	"github.com/Aycan214/vulngo/internal/i18n"
 	"math"
+	"strings"
+
+	"github.com/Aycan214/vulngo/internal/i18n"
 )
 
 // Category groups checks for the launch readiness score.
@@ -180,9 +182,13 @@ func ComputeReadiness(r *Report) Readiness {
 	}
 
 	failed := len(r.FailedChecks())
+	blocked := r.BlockedChecks()
 	switch {
 	case r.Interrupted:
 		out.Verdict, out.Reason = VerdictIncomplete, i18n.T("the scan was interrupted, so the score covers only part of the site")
+	case len(blocked) > 0:
+		why := strings.TrimPrefix(blocked[0].Error, ErrBlocked.Error()+": ")
+		out.Verdict, out.Reason = VerdictIncomplete, i18n.Tf("the site blocked %d check(s), so the score is not reliable: %s", len(blocked), why)
 	case failed > 0:
 		out.Verdict, out.Reason = VerdictIncomplete, i18n.Tf("%d check(s) could not run, so the score is not reliable", failed)
 	case critical > 0:

@@ -322,7 +322,10 @@ func (sqlCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding, 
 		for _, f := range r.Source(p.langs...) {
 			code := f.Code()
 			var lines []string
-			for _, m := range p.re.FindAllStringSubmatchIndex(code, 20) {
+			// Every call is examined: the pattern matches safe calls too
+			// (db.query(sql, params)), so a cap would let a file's first safe
+			// queries hide a later injection.
+			for _, m := range p.re.FindAllStringSubmatchIndex(code, -1) {
 				start := m[0]
 				if code[start] == '\n' {
 					start++

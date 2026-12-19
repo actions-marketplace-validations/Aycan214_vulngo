@@ -193,6 +193,31 @@ var ErrNotApplicable = errors.New("not applicable")
 // StatusSkipped.
 var ErrUnavailable = errors.New("unavailable")
 
+// ErrBlocked is returned (wrapped, via Blocked) by a check whose target
+// refused the scanner, such as a bot-protection challenge page served
+// instead of the site. Unlike ErrUnavailable nothing on this machine can fix
+// it, and the site was not seen: the runner records an error, so the
+// readiness verdict is "incomplete" instead of "ready".
+var ErrBlocked = errors.New("blocked by the site")
+
+// Blocked returns an ErrBlocked carrying a reason that says what blocked the
+// scan and how to get past it.
+func Blocked(reason string) error {
+	return fmt.Errorf("%w: %s", ErrBlocked, reason)
+}
+
+// BlockedChecks lists the checks the site's protection blocked.
+func (r *Report) BlockedChecks() []CheckResult {
+	var out []CheckResult
+	prefix := ErrBlocked.Error() + ": "
+	for _, c := range r.Checks {
+		if c.Status == StatusError && strings.HasPrefix(c.Error, prefix) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // NotApplicable returns an ErrNotApplicable carrying a human-readable reason.
 func NotApplicable(reason string) error {
 	return fmt.Errorf("%w: %s", ErrNotApplicable, reason)

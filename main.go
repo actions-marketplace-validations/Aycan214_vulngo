@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -556,7 +557,7 @@ func run(args []string) int {
 		} else {
 			fmt.Fprintf(human, "HTML report written to %s\n", *htmlPath)
 		}
-	} else if !stdoutIsReport && len(rep.Findings) > 0 {
+	} else if !stdoutIsReport && len(rep.Findings) > 0 && !slices.Contains(formats, "html") {
 		fmt.Fprintln(human, st.Hint.Render(" "+i18n.T("Tip: Save an interactive report with category & severity filters using --html report.html")))
 	}
 	written, err := reporter.ExportReports(rep, gate, formats, *outputFile, *outputDir, os.Stdout)

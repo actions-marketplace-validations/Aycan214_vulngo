@@ -6,6 +6,40 @@ change flags or report fields.
 
 ## [Unreleased]
 
+## [v0.3.2] — 2026-12-19
+
+### Fixes
+- A site behind a bot-protection wall no longer gets a "ready" verdict.
+  The page checks were skipped and the verdict counted only failed checks,
+  so vulngo said "no blocking issues found" for a site it never saw. Those
+  checks now report that the site blocked them, and the verdict is
+  "incomplete" with the wall as the reason.
+- A home page that redirects with a meta refresh to another path (a
+  language home such as `/tr/`, often with `noindex`) is no longer taken for
+  a bot-protection wall, which skipped most checks. A wall reloads the same
+  page; a refresh to another page is an ordinary redirect.
+- `sql.string-built` examines every call in a file for queries assembled on
+  an earlier line. The cap of 20 matches also counted safe calls, so in a
+  data-access file the first twenty safe queries hid an injection further
+  down.
+- The hint to save an HTML report with `--html` is no longer shown when
+  `--output-format html` already writes one.
+- `.gitignore` covers reports saved under other names in the project root.
+
+### Known limits
+- Behind a wall, the checks that read the response itself (headers,
+  cookies, exposure) still describe the challenge page, not the site; the
+  verdict stays "incomplete". Scan a staging URL or allowlist the scanner.
+
+## [v0.3.1] — 2026-12-18
+
+### Accuracy, resilience, and interactive HTML report
+- **Interactive HTML report:** clickable category & severity filters, live search, *"Hide info"* toggle, *"Expand / Collapse all"*, *"Start here — top priorities"* executive summary box with 1-click jump, and a CLI hint suggesting `--html report.html`.
+- **Impact-first finding order:** within the same severity, findings now sort by practical launch impact (Security & Code → Runtime/Quality → Privacy → SEO → Performance → Domain → Mobile → Accessibility) instead of alphabetically by rule ID.
+- **Better SQL injection detection:** `sql.string-built` now catches 2-line variable-assigned SQL queries across JS/TS, Python, PHP, Go, Java, C#, and Ruby, and handles single quotes inside double-quoted SQL strings.
+- **Fewer false alarms:** `keyboard.trap` identifies DOM elements by `WeakMap` reference (fixing false traps on repeated pricing/product cards); Cloudflare/WAF bot-challenge pages are detected cleanly instead of reporting false `seo.noindex` / `wcag` findings; `/cdn-cgi/` assets, anonymous chat widget storage keys, and non-security preference/analytics cookies are excluded.
+- **Reliability:** `browser.Start` cancels immediately on `Ctrl+C`, and `Preflight` lets legacy TLS 1.0/1.1-only servers through so `tls.legacy-protocol` can report them.
+
 ### Fewer false alarms on large sites (tested on YouTube and a React site)
 - The phone profile now looks like a phone to the server: an Android Chrome
   user agent, mobile client hints and touch, as Lighthouse uses. Sites that
@@ -294,6 +328,8 @@ Launch Readiness Score (0–100) with a fix for every finding.
   Markdown, JUnit, readiness badge; quality gate (`--fail-on`), baselines,
   `.vulngo.yml` with accepted findings, GitHub step summary.
 
+[v0.3.2]: https://github.com/Aycan214/vulngo/releases/tag/v0.3.2
+[v0.3.1]: https://github.com/Aycan214/vulngo/releases/tag/v0.3.1
 [v0.3.0]: https://github.com/Aycan214/vulngo/releases/tag/v0.3.0
 [v0.2.0]: https://github.com/Aycan214/vulngo/releases/tag/v0.2.0
 [v0.1.0]: https://github.com/Aycan214/vulngo/releases/tag/v0.1.0

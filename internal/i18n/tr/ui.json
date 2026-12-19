@@ -172,6 +172,7 @@
   "the main URL does not return an HTML page": "ana URL bir HTML sayfası döndürmüyor",
   "the project uses neither Firebase rules nor Supabase": "proje ne Firebase kuralları ne de Supabase kullanıyor",
   "the scan was interrupted, so the score covers only part of the site": "tarama yarıda kesildi, puan sitenin yalnızca bir kısmını kapsıyor",
+  "the site blocked %d check(s), so the score is not reliable: %s": "site %d kontrolü engelledi, bu yüzden puan güvenilir değil: %s",
   "timeout must be a positive duration such as 10s": "zaman aşımı 10s gibi pozitif bir süre olmalı",
   "too many issues for a safe launch": "güvenli bir yayın için çok fazla sorun var",
   "vulngo Launch Preflight": "vulngo Yayın Öncesi Kontrol",

@@ -304,9 +304,10 @@ func fetchAll(ctx context.Context, t *scanner.Target, urls []string, maxBody int
 
 // mainPage returns the parsed main page, or nil when it is not HTML.
 // When a WAF or bot-protection wall returned a challenge interstitial instead
-// of the site itself, mainPage returns scanner.Unavailable so page checks
-// report "skipped" rather than false findings (such as seo.noindex) against
-// the challenge page.
+// of the site itself, mainPage returns scanner.Blocked: page checks report
+// that the site blocked them rather than false findings (such as seo.noindex)
+// against the challenge page, and the verdict is "incomplete", never "ready"
+// for a site vulngo did not see.
 func mainPage(ctx context.Context, t *scanner.Target) (*scanner.Response, *page, error) {
 	main, err := t.Main(ctx)
 	if err != nil {
@@ -316,7 +317,7 @@ func mainPage(ctx context.Context, t *scanner.Target) (*scanner.Response, *page,
 		return main, nil, nil
 	}
 	if reason := botChallengeReason(main); reason != "" {
-		return nil, nil, scanner.Unavailable(reason)
+		return nil, nil, scanner.Blocked(reason)
 	}
 	return main, parsePage(main.URL, main.Body), nil
 }
@@ -359,14 +360,65 @@ func botChallengeReason(resp *scanner.Response) string {
 		}
 	}
 	// Tiny linkless meta-refresh + noindex interstitials (used by JS/cookie
-	// challenge walls that answer HTTP 200 or 403 before redirecting).
-	if len(resp.Body) < 16<<10 &&
-		strings.Contains(low, `http-equiv="refresh"`) &&
+	// challenge walls that answer HTTP 200 or 403 before redirecting). A wall
+	// reloads the same page once its cookie is set; a page that refreshes to
+	// another path is an ordinary redirect (a language home such as /tr/),
+	// not a wall, and must still be scanned.
+	if target, ok := metaRefreshTarget(low); ok && len(resp.Body) < 16<<10 &&
 		strings.Contains(low, "noindex") &&
-		!strings.Contains(low, "<a ") {
+		!strings.Contains(low, "<a ") &&
+		refreshesToItself(resp.URL, target) {
 		return fmt.Sprintf("bot protection returned a meta-refresh challenge page (HTTP %d) instead of the site; scan a staging URL or allowlist the scanner", resp.StatusCode)
 	}
 	return ""
+}
+
+var (
+	metaTag        = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
+	refreshEquiv   = regexp.MustCompile(`(?i)http-equiv\s*=\s*["']?refresh\b`)
+	contentAttr    = regexp.MustCompile(`(?is)\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
+	refreshURLPart = regexp.MustCompile(`(?i)^\s*[\d.]*\s*[;,]?\s*(?:url\s*=\s*)?(.*)$`)
+)
+
+// metaRefreshTarget returns the URL of a meta refresh in a (lower-cased)
+// page, "" when it reloads the page itself, and false when there is none.
+func metaRefreshTarget(low string) (string, bool) {
+	for _, tag := range metaTag.FindAllString(low, -1) {
+		if !refreshEquiv.MatchString(tag) {
+			continue
+		}
+		m := contentAttr.FindStringSubmatch(tag)
+		if m == nil {
+			return "", true
+		}
+		content := m[1] + m[2] + m[3]
+		target := ""
+		if p := refreshURLPart.FindStringSubmatch(content); p != nil {
+			target = strings.Trim(strings.TrimSpace(html.UnescapeString(p[1])), `"'`)
+		}
+		return target, true
+	}
+	return "", false
+}
+
+// refreshesToItself reports whether a meta refresh target leads back to the
+// page that carries it (the same host and path; a query such as a challenge
+// token may differ).
+func refreshesToItself(pageURL, target string) bool {
+	if target == "" {
+		return true
+	}
+	base, err := url.Parse(pageURL)
+	if err != nil {
+		return false
+	}
+	to, err := base.Parse(target)
+	if err != nil {
+		return false
+	}
+	// The page text was lower-cased, so paths compare without case.
+	samePath := strings.EqualFold(strings.TrimSuffix(to.Path, "/"), strings.TrimSuffix(base.Path, "/"))
+	return strings.EqualFold(to.Hostname(), base.Hostname()) && samePath
 }
 
 // stagingLabels clearly mark a non-production host; previewLabels add looser

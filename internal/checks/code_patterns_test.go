@@ -140,3 +140,20 @@ func TestSQLVariableAssignedQueries(t *testing.T) {
 		}
 	}
 }
+
+// A data-access file with many safe queries: the 2-line check matches every
+// db.query(variable) call, safe ones too, so a per-file cap let the first
+// twenty safe calls hide an injection further down (v0.3.1).
+func TestSQLVariableQueryAfterManySafeCalls(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("const sql = 'SELECT * FROM users WHERE id = $1';\n")
+	for i := 0; i < 40; i++ {
+		b.WriteString("function safe(req) { db.query(sql, [req.params.id]); }\n")
+	}
+	b.WriteString("function find(req, res) {\n  const q = \"SELECT * FROM users WHERE name = '\" + req.body.name + \"'\";\n  db.query(q);\n}\n")
+	dir := writeRepo(t, map[string]string{"src/dao.js": b.String()})
+	got := byRule(runCode(t, dir, SQL()))["sql.string-built"]
+	if loc := locations(got); loc != "src/dao.js:44" {
+		t.Fatalf("sql.string-built locations = %q, want the injection after 40 safe calls (src/dao.js:44)", loc)
+	}
+}

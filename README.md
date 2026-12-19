@@ -2,7 +2,7 @@
 
 **Launch Preflight for Your Site and Its Code** — *by Larch Studios*
 
-[![Version](https://img.shields.io/badge/version-v0.3.0-DE8B4B?style=flat-square)](https://github.com/Aycan214/vulngo/releases)
+[![Version](https://img.shields.io/badge/version-v0.3.2-DE8B4B?style=flat-square)](https://github.com/Aycan214/vulngo/releases)
 [![Go](https://img.shields.io/badge/go-1.26+-6B8E7A?style=flat-square)](https://go.dev/)
 [![CI](https://github.com/Aycan214/vulngo/actions/workflows/ci.yml/badge.svg)](https://github.com/Aycan214/vulngo/actions/workflows/ci.yml)
 [![Checks](https://img.shields.io/badge/checks-50-6B8E7A?style=flat-square)](#what-it-checks)
@@ -195,7 +195,7 @@ With [Go 1.26 or newer](https://go.dev/dl/):
 ```bash
 git clone https://github.com/Aycan214/vulngo.git
 cd vulngo
-go build -o vulngo .            # Windows: go build -o vulngo.exe .  (or .\build.ps1 v0.3.0)
+go build -o vulngo .            # Windows: go build -o vulngo.exe .  (or .\build.ps1 v0.3.2)
 ```
 
 Without git, use **Code → Download ZIP** on the [repository page](https://github.com/Aycan214/vulngo).
@@ -619,7 +619,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0                    # full history, so repo mode can search it for keys
-      - uses: Aycan214/vulngo@v0.3.0
+      - uses: Aycan214/vulngo@v0.3.2
         with:
           url: ${{ vars.STAGING_URL }}      # leave out to scan only the code
           fail-on: high
@@ -655,7 +655,7 @@ launch-preflight:
   image: debian:stable-slim
   script:
     - apt-get update && apt-get install -y --no-install-recommends chromium git ca-certificates curl
-    - curl -fsSL https://github.com/Aycan214/vulngo/releases/download/v0.3.0/vulngo_0.3.0_linux_amd64.tar.gz | tar -xz vulngo
+    - curl -fsSL https://github.com/Aycan214/vulngo/releases/download/v0.3.2/vulngo_0.3.2_linux_amd64.tar.gz | tar -xz vulngo
     - ./vulngo "$STAGING_URL" --repo . --fail-on high --output-format json,markdown,html
   artifacts:
     when: always
