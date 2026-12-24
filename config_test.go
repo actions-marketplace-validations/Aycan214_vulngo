@@ -3,6 +3,8 @@ package main
 import (
 	"flag"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +99,33 @@ func TestApplyConfigCommandLineWins(t *testing.T) {
 	cfg.path = ".vulngo.yml"
 	if err := applyConfig(fresh, cfg); err == nil || !strings.Contains(err.Error(), "max-pages") {
 		t.Errorf("an invalid value must name the setting, got %v", err)
+	}
+}
+
+// The config file can come with a project from somebody else. It must not start
+// programs or choose files to overwrite.
+func TestConfigFromAStranger(t *testing.T) {
+	if _, err := parseConfig([]byte("browser: on\nbrowser-path: ./chrome.exe\n")); err == nil || !strings.Contains(err.Error(), "browser-path is not allowed") {
+		t.Errorf("browser-path: %v", err)
+	}
+	t.Chdir(t.TempDir())
+	outside := t.TempDir()
+	if err := os.WriteFile("there.json", []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("out", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]bool{"sbom.json": true, "there.json": true, "out/sbom.json": true, "../sbom.json": false, "out/../../sbom.json": false, filepath.Join(outside, "sbom.json"): false, "missing/sbom.json": false, "out": false}
+	if os.Symlink(outside, "link") == nil { // needs a right that not every Windows account has
+		cases["link/sbom.json"] = false
+	}
+	for file, want := range cases {
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		got := fs.String("sbom", "", "")
+		err := applyConfig(fs, &fileConfig{path: ".vulngo.yml", values: map[string]string{"sbom": file}})
+		if (err == nil) != want || want && *got != file {
+			t.Errorf("sbom: %s: %v", file, err)
+		}
 	}
 }

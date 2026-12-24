@@ -414,6 +414,9 @@ func (r *Repo) Git(ctx context.Context, args ...string) ([]byte, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
+		for len(args) > 2 && args[0] == "-c" {
+			args = args[2:]
+		}
 		return nil, fmt.Errorf("git %s: %s", args[0], firstLine(msg))
 	}
 	return stdout.Bytes(), nil
@@ -456,8 +459,41 @@ func (r *Repo) gitCmd(ctx context.Context, args ...string) *exec.Cmd {
 	full := append(append([]string{}, gitSafety...), "-C", r.Root)
 	full = append(full, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+	// Nothing is fetched either: a repository can say which program does that.
+	cmd.Env = append(os.Environ(), "GIT_ALLOW_PROTOCOL=none", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 	return cmd
+}
+
+// withoutFilters returns the git options that turn off the filters defined in
+// the repository's own settings. Git would run them to compare edited files.
+// Those of the user, such as Git LFS, keep working.
+func (r *Repo) withoutFilters(ctx context.Context) ([]string, error) {
+	out, err := r.gitCmd(ctx, "config", "--show-scope", "--name-only", "-z", "--get-regexp", `^filter\.`).Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return nil, nil // there are none
+		}
+		return nil, fmt.Errorf("git config: %w", err)
+	}
+	var opts []string
+	done := map[string]bool{}
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		scope, key := fields[i], fields[i+1]
+		if scope != "local" && scope != "worktree" {
+			continue
+		}
+		name := key[:strings.LastIndexByte(key, '.')]
+		if strings.ContainsAny(name, "=\n") {
+			return nil, fmt.Errorf("the repository defines a git filter with an unsafe name: %q", name)
+		}
+		if !done[name] {
+			done[name] = true
+			opts = append(opts, "-c", name+".clean=", "-c", name+".smudge=", "-c", name+".process=", "-c", name+".required=false")
+		}
+	}
+	return opts, nil
 }
 
 func firstLine(s string) string {

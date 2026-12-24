@@ -85,6 +85,11 @@
    "description": "Şifreler MD5, SHA-1 veya SHA-256/512 ile hash'leniyor. Bunlar hızlı olacak şekilde tasarlanmıştır: bir veritabanı sızıntısından sonra tek bir GPU saniyede milyarlarca tahmin dener; şifrelerin çoğu saatler içinde çözülür.",
    "remediation": "Bir şifre hash'leme fonksiyonu kullanın: Argon2id, bcrypt (cost 10 veya üstü) ya da scrypt (PHP'de password_hash(), Laravel'de Hash::make, Django'nun varsayılan hasher'ı, Node'da bcrypt/argon2 paketleri, Go'da golang.org/x/crypto/bcrypt). Mevcut şifreleri bir sonraki girişte yeniden hash'leyin."
   },
+  "passwords.legacy-hash": {
+   "title": "Eski şifrelerin hash'i hâlâ hızlı bir hash",
+   "description": "Yeni şifreler doğru yöntemle hash'leniyor; hızlı hash (MD5/SHA) yalnızca eski hesapların hash'iyle karşılaştırmak için duruyor. Bir daha giriş yapmayanların hash'i olduğu gibi kalır: bir veritabanı sızıntısından sonra bu şifreler saatler içinde çözülür.",
+   "remediation": "Eski hash ile giriş yapan olunca yeni hash'i kaydedin. Birkaç ay sonra hâlâ eski kalan şifreleri sıfırlayın ve karşılaştırmayı kaldırın. Beklemek istemezseniz eski hash'in kendisini bcrypt veya Argon2id ile hash'leyin."
+  },
   "passwords.plaintext": {
    "title": "Şifre düz metin olarak saklanıyor veya karşılaştırılıyor",
    "description": "İstekten gelen bir şifre hash'lenmeden veritabanına yazılıyor veya karşılaştırılıyor. Veritabanını gören herkes (bir yedek, bir sızıntı, bir çalışan) her kullanıcının şifresini okur ve kullanıcılar şifrelerini başka yerlerde de kullanır.",

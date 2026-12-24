@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path"
@@ -215,8 +216,11 @@ func findSinks(r *codebase.Repo, sinks []sink) map[string][]sinkHit {
 				if s.call && !strings.HasPrefix(strings.TrimLeft(code[loc[1]:min(len(code), loc[1]+8)], " \t"), "(") {
 					continue // a type in a declaration, not a conversion
 				}
+				if s.what == "redirect" && notThePage(code[:start], code[start:loc[1]]) {
+					continue // a variable or a field that is called location
+				}
 				line := f.Line(start)
-				args := sinkArgs(code, loc[1])
+				args := decisive(s.rule.ID, code[loc[0]:loc[1]], sinkArgs(code, loc[1]))
 				lineText := f.LineText(line)
 				if s.argsNeed != nil && !s.argsNeed.MatchString(args) {
 					continue
@@ -226,19 +230,36 @@ func findSinks(r *codebase.Repo, sinks []sink) map[string][]sinkHit {
 				if s.safe != nil && (s.safe.MatchString(args) || s.safe.MatchString(bypassReceiver.ReplaceAllString(lineText, "bypassSecurityTrust"))) {
 					continue
 				}
+				base := s.base
+				if s.what == "v-html" {
+					switch {
+					case ownText.MatchString(args), onlyOwnTexts(f, loc[0], args):
+						continue // a text of the app's own translations
+					case ownTextWith.MatchString(args) || iconName.MatchString(args):
+						base = scanner.SeverityLow
+					}
+				}
 				if literalArg.MatchString(args) && s.base < scanner.SeverityHigh {
 					continue // a fixed string can't carry an attack
 				}
+				if s.rule.ID == ruleXSSRaw.ID && s.what == "dangerouslySetInnerHTML" && fixedExpr(f, start, code[loc[1]:jsExprEnd(code, loc[1])]) {
+					continue // built from the source code's own text and numbers
+				}
 				src, tainted := 0, false
 				if s.source != nil {
-					src, tainted = flowFromWith(f, line, args, s.source)
+					src, tainted = flowFromWith(f, line, args, s.source, false)
+				} else if s.rule.ID == ruleInjEval.ID || s.rule.ID == ruleInjCommand.ID {
+					src, tainted = flowFromWith(f, line, args, inputPattern(f.Lang), true)
 				} else {
 					src, tainted = flowFrom(f, line, args)
 				}
 				if s.needsFlow && !tainted {
 					continue
 				}
-				sev := s.base
+				if (s.rule.ID == ruleInjRedirect.ID || s.rule.ID == ruleInjSSRF.ID) && hostDecided(f, start, args) {
+					continue // the request fills in a part of a fixed address
+				}
+				sev := base
 				switch {
 				case tainted && s.needsFlow:
 					sev = max(s.rule.Severity, s.base)
@@ -260,12 +281,193 @@ func findSinks(r *codebase.Repo, sinks []sink) map[string][]sinkHit {
 	return out
 }
 
+var (
+	bothPaths = regexp.MustCompile(`(?i)copy|move|rename`)
+	urlField  = regexp.MustCompile(`(?:^|[{,\s])(?:url|uri|baseURL|host|hostname|path)\s*(?::|,|\})`)
+)
+
+// decisive leaves the arguments of a call that decide where it goes: the file
+// name but not the contents, the address but not the body that is sent.
+func decisive(rule, call, args string) string {
+	if rule != ruleInjPath.ID && rule != ruleInjSSRF.ID {
+		return args
+	}
+	parts := splitTopLevel(args)
+	if len(parts) < 2 {
+		return args
+	}
+	if rule == ruleInjPath.ID {
+		if bothPaths.MatchString(call) {
+			return args
+		}
+		return parts[0]
+	}
+	switch {
+	case strings.Contains(call, "NewRequest"): // Go: the body comes last
+		return strings.Join(parts[:len(parts)-1], ", ")
+	case strings.Contains(call, "setopt") || strings.HasSuffix(call, ".request") || strings.HasSuffix(call, ".stream"):
+		if len(parts) > 2 {
+			return strings.Join(parts[:3], ", ")
+		}
+		return args
+	case strings.HasPrefix(parts[0], "{") && urlField.MatchString(parts[0]):
+		return args
+	}
+	return parts[0]
+}
+
+var (
+	ownText     = regexp.MustCompile(`^\s*["']?\s*(?:\$?t|\$?tc|\$?te|i18n\.t|\$i18n\.t)\(\s*(?:'[^']*'|"[^"]*"|` + "`[^`$]*`" + `)\s*\)`)
+	ownTextWith = regexp.MustCompile(`^\s*["']?\s*(?:\$?t|\$?tc|\$?te|i18n\.t|\$i18n\.t)\(`)
+	iconName    = regexp.MustCompile(`(?i)^\s*["']?\s*(?:[\w$]+\.)*(?:icons?|svgs?)(?:\.[\w$]+)*\s*["'>)]|^\s*["']?\s*[\w$.]*(?:icon|svg)\s*["'>)]`)
+)
+
+// onlyOwnTexts reports whether a v-html value picks one of the app's own
+// texts: user.party ? $t('invite') : $t('start').
+func onlyOwnTexts(f *codebase.File, pos int, args string) bool {
+	expr := strings.TrimSpace(args)
+	if len(expr) < 2 || expr[0] != '"' {
+		return false
+	}
+	expr, _, _ = strings.Cut(expr[1:], `"`)
+	fixed := anyOwnText.ReplaceAllString(expr, "''")
+	return fixed != expr && fixedExpr(f, pos, fixed)
+}
+
+var anyOwnText = regexp.MustCompile(`\$tc?\(\s*'[^']*'\s*\)`)
+
+var beforeLocation = regexp.MustCompile(`(?:\b(?:const|let|var)\s+|([\w$)\]]+)\??\.)$`)
+
+// notThePage reports whether an assignment to "location" is to a variable or
+// to a field of something else than the window.
+func notThePage(before, match string) bool {
+	if !strings.HasPrefix(match, "location") {
+		return false
+	}
+	m := beforeLocation.FindStringSubmatch(before[max(0, len(before)-60):])
+	if m == nil {
+		return false
+	}
+	switch m[1] {
+	case "window", "document", "self", "top", "parent", "globalThis":
+		return false
+	}
+	return true
+}
+
+// fixedHost: an address up to the first part that can change, where "\x00"
+// stands for a value that doesn't come from the request.
+var fixedHost = regexp.MustCompile(`^(?:https?://[^/?#]+[/?#]|\.\.?/|/[^/\\]|\x00[^/?#]*[/?#])`)
+
+// ownPath: the path of the request itself.
+var ownPath = regexp.MustCompile(`^(?:req|request)\.(?:url|path|originalUrl)\b`)
+
+// hostDecided reports whether an address in a JavaScript call has its host,
+// or the start of its path, before any request data: redirect(`/groups/${x}`).
+func hostDecided(f *codebase.File, pos int, args string) bool {
+	if f.Lang != "js" && f.Lang != "ts" {
+		return false
+	}
+	parts := splitTopLevel(args)
+	if len(parts) == 0 {
+		return false
+	}
+	expr := parts[0]
+	if jsNumber.MatchString(expr) && len(parts) > 1 { // redirect(302, url)
+		expr = parts[1]
+	}
+	line := f.Line(pos)
+	for range 3 {
+		if !jsName.MatchString(expr) {
+			break
+		}
+		value := lastValue(f, line, expr)
+		if value == "" {
+			return false
+		}
+		expr = value
+	}
+	names := taintedNames(f, line)
+	src := inputPattern(f.Lang)
+	var lead strings.Builder
+	for _, piece := range pieces(expr) {
+		if piece.text != "" {
+			lead.WriteString(piece.text)
+			continue
+		}
+		_, own := mentions(piece.expr, names)
+		if own || src.MatchString(piece.expr) {
+			if lead.Len() > 0 && ownPath.MatchString(cmp.Or(lastValue(f, line, piece.expr), piece.expr)) {
+				return true // base + req.url: a path always starts with /
+			}
+			return fixedHost.MatchString(lead.String())
+		}
+		lead.WriteString("\x00")
+	}
+	return false
+}
+
+// lastValue returns what the lines above a line of the same function assign
+// to name last.
+func lastValue(f *codebase.File, line int, name string) string {
+	lines := strings.Split(f.Code(), "\n")
+	for i := min(line-2, len(lines)-1); i >= 0 && i >= line-60; i-- {
+		if names, value := assignment(f.Lang, lines[i]); len(names) == 1 && names[0] == name {
+			return strings.TrimRight(strings.TrimSpace(value), "; \t\r")
+		}
+		if startsFunction("js", lines[i]) {
+			break
+		}
+	}
+	return ""
+}
+
+// piece is a part of a text: fixed, or an expression.
+type piece struct{ text, expr string }
+
+// pieces splits a template literal or a concatenation.
+func pieces(expr string) []piece {
+	var out []piece
+	for expr != "" {
+		one, rest, more := jsCut(expr, "+")
+		one = strings.TrimSpace(one)
+		if strings.HasPrefix(one, "encodeURI(") && jsClose(one, 9) == len(one) {
+			one = strings.TrimSpace(one[10 : len(one)-1])
+		}
+		switch {
+		case one == "":
+		case (one[0] == '\'' || one[0] == '"') && jsSkip(one, 0) == len(one):
+			out = append(out, piece{text: one[1 : len(one)-1]})
+		case one[0] == '`' && jsSkip(one, 0) == len(one):
+			start := 1
+			for j := 1; j < len(one)-1; j++ {
+				if one[j] == '$' && one[j+1] == '{' {
+					end := jsClose(one, j+1)
+					out = append(out, piece{text: one[start:j]}, piece{expr: one[j+2 : max(j+2, end-1)]})
+					start, j = end, end-1
+				}
+			}
+			out = append(out, piece{text: one[start:max(start, len(one)-1)]})
+		default:
+			out = append(out, piece{expr: one})
+		}
+		if !more {
+			break
+		}
+		expr = rest
+	}
+	return slices.DeleteFunc(out, func(p piece) bool { return p == piece{} })
+}
+
 // flowFromWith is flowFrom with a narrower set of request sources.
-func flowFromWith(f *codebase.File, line int, expr string, src *regexp.Regexp) (int, bool) {
+func flowFromWith(f *codebase.File, line int, expr string, src *regexp.Regexp, stored bool) (int, bool) {
+	if src == nil {
+		return 0, false
+	}
 	if src.MatchString(expr) {
 		return line, true
 	}
-	names := taintedNamesWith(f, line, src)
+	names := taintedNamesWith(f, line, src, stored)
 	if name, ok := mentions(expr, names); ok {
 		return names[name], true
 	}
@@ -305,7 +507,7 @@ func sinkFindings(rule scanner.Rule, hits []sinkHit) []scanner.Finding {
 			continue
 		}
 		seen[key] = true
-		if len(out) == hitCap(h.sev) {
+		if len(out) >= hitCap(h.sev) {
 			out[len(out)-1].Evidence += fmt.Sprintf(" (+%d more location(s))", len(hits)-len(out))
 			break
 		}
@@ -319,6 +521,9 @@ func sinkFindings(rule scanner.Rule, hits []sinkHit) []scanner.Finding {
 		}
 		f := scanner.NewCodeFinding(rule, h.file.Path, h.line, ev, lineKey(h.codeHit))
 		f.Severity = h.sev
+		if h.review {
+			f = f.Review()
+		}
 		out = append(out, f)
 	}
 	return out

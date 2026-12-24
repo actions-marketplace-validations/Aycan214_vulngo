@@ -60,6 +60,12 @@ var (
 		Remediation: "Use a password hashing function: Argon2id, bcrypt (cost 10 or more) or scrypt (password_hash() in PHP, Hash::make in Laravel, Django's default hasher, bcrypt/argon2 packages in Node, golang.org/x/crypto/bcrypt in Go). Re-hash existing passwords on the next login.",
 		References:  []string{"https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html"},
 	}
+	rulePasswordLegacyHash = scanner.Rule{
+		ID: "passwords.legacy-hash", Title: "Old passwords still have a fast hash", Severity: scanner.SeverityLow, CWE: "CWE-916", OWASP: "A02:2021",
+		Description: "New passwords are hashed the right way; the fast hash (MD5/SHA) is only compared with the hashes of old accounts. The hashes of people who don't sign in again stay as they are: after a database leak, those passwords are recovered within hours.",
+		Remediation: "Save the new hash when somebody signs in with an old one. After a few months, reset the passwords that are still old, then remove the comparison. To not wait, hash the old hash itself with bcrypt or Argon2id.",
+		References:  []string{"https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#upgrading-legacy-hashes"},
+	}
 	rulePasswordPlaintext = scanner.Rule{
 		ID: "passwords.plaintext", Title: "Password stored or compared in plain text", Severity: scanner.SeverityHigh, CWE: "CWE-256", OWASP: "A02:2021",
 		Description: "A password from the request is written to the database or compared without hashing. Anyone who sees the database (a backup, a leak, an employee) reads every user's password, and users reuse passwords elsewhere.",
@@ -87,6 +93,64 @@ var weakHashPatterns = []langPattern{
 	{[]string{"java", "kotlin", "scala"}, regexp.MustCompile(`MessageDigest\.getInstance\(\s*"(?:MD5|SHA-?1|SHA-?256|SHA-?512)"`), passwordWord},
 	{[]string{"cs"}, regexp.MustCompile(`\b(?:MD5|SHA1|SHA256|SHA512)(?:\.Create\(\)|Managed\(\)|\.HashData\()`), passwordWord},
 	{[]string{"rb"}, regexp.MustCompile(`Digest::(?:MD5|SHA1|SHA256|SHA512)\.(?:hex)?digest\(\s*[^)]*(?i:pass|pwd)`), nil},
+}
+
+var (
+	strongHash  = regexp.MustCompile(`(?i)\bbcrypt\w*\.(?:hash(?:Sync|pw)?|GenerateFromPassword)\(|\bargon2\w*\.(?:hash\w*|IDKey|generate_password_hash)\(|\bscrypt(?:Sync)?\(|\bpassword_hash\(|\bHash::make\(|\bPasswordHasher\(|\bgenerate_password_hash\(|\bBCrypt::Password\.create\b|\bBCryptPasswordEncoder\b`)
+	namedHasher = regexp.MustCompile(`(?:\bfunction\s+|\b(?:const|let|var|def|func)\s+)([A-Za-z_]\w*)\s*(?:=|\()`)
+	compared    = regexp.MustCompile(`[=!]==?|\btimingSafeEqual\(|\bhash_equals\(|\bcompare_digest\(|\bConstantTimeCompare\(|\bsecure_compare\(`)
+)
+
+// typedTwice: the two fields of a form in which a password is chosen.
+var typedTwice = regexp.MustCompile(`(?i)confirm|repeat|again|retype|verify|tekrar|password_?2`)
+
+// beforeStrongHash reports whether a fast hash only shortens a password for
+// bcrypt, which reads no more than 72 bytes: password = sha512(password) and
+// bcrypt after it.
+func beforeStrongHash(h codeHit) bool {
+	if h.file.Lang != "js" && h.file.Lang != "ts" {
+		return false
+	}
+	names, _ := assignment(h.file.Lang, h.file.LineText(h.line))
+	return len(names) == 1 && passwordArg.MatchString(names[0]) && regexp.MustCompile(`(?i)\b(?:bcrypt|argon2|scrypt)`).MatchString(h.file.Code()) &&
+		regexp.MustCompile(`(?i)\b(?:hash|compare|exec|verify)\w*\([^;\n]*\b`+regexp.QuoteMeta(names[0])+`\b`).MatchString(below(h.file, h.line, 6))
+}
+
+// below returns the n lines after a line.
+func below(f *codebase.File, line, n int) string {
+	var b strings.Builder
+	for i := line + 1; i <= line+n; i++ {
+		b.WriteString(f.LineText(i) + "\n")
+	}
+	return b.String()
+}
+
+// onlyChecksOldHashes reports whether a fast password hash is there for the
+// accounts from before a better one: the file hashes new passwords with
+// bcrypt, Argon2 or scrypt, and the fast hash is only ever compared.
+func onlyChecksOldHashes(h codeHit) bool {
+	code := h.file.Code()
+	if !strongHash.MatchString(code) {
+		return false
+	}
+	text := h.file.LineText(h.line)
+	m := namedHasher.FindStringSubmatch(text)
+	if m == nil {
+		return compared.MatchString(text)
+	}
+	uses := regexp.MustCompile(`(?m)^.*\b` + regexp.QuoteMeta(m[1]) + `\s*\(.*$|^.*[,({]\s*` + regexp.QuoteMeta(m[1]) + `\s*[,)}].*$`)
+	lines := uses.FindAllString(code, -1)
+	n := 0
+	for _, l := range lines {
+		if namedHasher.MatchString(l) && strings.Contains(namedHasher.FindString(l), m[1]) {
+			continue
+		}
+		if !compared.MatchString(l) {
+			return false
+		}
+		n++
+	}
+	return n > 0
 }
 
 var plaintextPatterns = []langPattern{
@@ -126,7 +190,7 @@ func (passwordsCheck) Description() string {
 	return "Passwords hashed with MD5/SHA instead of bcrypt/Argon2/scrypt, passwords saved or compared in plain text (incl. Django objects.create(password=...)), bcrypt cost below 10"
 }
 func (passwordsCheck) Rules() []scanner.Rule {
-	return []scanner.Rule{rulePasswordWeakHash, rulePasswordPlaintext, rulePasswordLowCost}
+	return []scanner.Rule{rulePasswordWeakHash, rulePasswordLegacyHash, rulePasswordPlaintext, rulePasswordLowCost}
 }
 
 func (passwordsCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding, error) {
@@ -136,12 +200,22 @@ func (passwordsCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Fin
 	}
 	var findings []scanner.Finding
 	weak := append(findPatterns(r, weakHashPatterns), wrappedWeakHashHits(r)...)
+	weak = slices.DeleteFunc(weak, beforeStrongHash)
+	var legacy []codeHit
+	weak = slices.DeleteFunc(weak, func(h codeHit) bool {
+		old := onlyChecksOldHashes(h)
+		if old {
+			legacy = append(legacy, h)
+		}
+		return old
+	})
 	findings = append(findings, hitFindings(rulePasswordWeakHash, weak, matchEvidence)...)
+	findings = append(findings, hitFindings(rulePasswordLegacyHash, legacy, matchEvidence)...)
 	plain := findPatterns(r, plaintextPatterns)
 	if repoContains(r, []string{"php"}, hashedPasswordCast) {
 		plain = dropLang(plain, "php") // the model hashes on assignment
 	}
-	plain = slices.DeleteFunc(plain, func(h codeHit) bool { return browserCode(h.file) })
+	plain = slices.DeleteFunc(plain, func(h codeHit) bool { return browserCode(h.file) || typedTwice.MatchString(h.match) })
 	findings = append(findings, hitFindings(rulePasswordPlaintext, plain, lineEvidence)...)
 	findings = append(findings, hitFindings(rulePasswordLowCost, findPatterns(r, lowCostPatterns), lineEvidence)...)
 	return findings, ctx.Err()
@@ -249,7 +323,6 @@ func varBuiltDynamicSQL(lang string, lines []string, callLine int, varName strin
 	if dyn == nil || varName == "" {
 		return false
 	}
-	funcStart := funcStartPat[fl]
 	from := max(0, callLine-40)
 	for i := callLine - 2; i >= from; i-- {
 		if i < 0 || i >= len(lines) {
@@ -258,11 +331,45 @@ func varBuiltDynamicSQL(lang string, lines []string, callLine int, varName strin
 		if names, rhs := assignment(lang, lines[i]); len(names) > 0 && slices.Contains(names, varName) {
 			return dyn.MatchString(rhs)
 		}
-		if funcStart != nil && funcStart.MatchString(lines[i]) {
+		if startsFunction(fl, lines[i]) {
 			break
 		}
 	}
 	return false
+}
+
+var (
+	migrationFile = regexp.MustCompile(`(?i)(?:^|/)(?:migrations?|migrate|seeds?|seeders?)/`)
+	sqlNames      = regexp.MustCompile(`(?i)^(?:this\.|self\.|options\.|config\.)|table|schema|column|collection|database|dialect|quote|escape|identifier`)
+)
+
+// onlyNames reports whether everything in a JavaScript query that can change
+// is the name of a table or a column, or a setting of the object itself. Such
+// a query can't use placeholders there; it deserves a look, not an alarm.
+func onlyNames(f *codebase.File, line int, args string) bool {
+	if f.Lang != "js" && f.Lang != "ts" {
+		return false
+	}
+	parts := splitTopLevel(args)
+	if len(parts) == 0 {
+		return false
+	}
+	expr := parts[0]
+	if jsName.MatchString(expr) {
+		expr = lastValue(f, line, expr)
+	}
+	open := 0
+	pos := lineOffset(f, line)
+	for _, p := range pieces(expr) {
+		if p.expr == "" || fixedExpr(f, pos, p.expr) {
+			continue
+		}
+		if !sqlNames.MatchString(p.expr) {
+			return false
+		}
+		open++
+	}
+	return open > 0
 }
 
 type sqlCheck struct{ codeMarker }
@@ -298,6 +405,10 @@ func (sqlCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding, 
 			h.sev = scanner.SeverityHigh
 		} else {
 			h.note = "built from variables: make sure none of them comes from the request"
+			if migrationFile.MatchString(f.Path) {
+				h.sev, h.note = scanner.SeverityLow, "built from variables, in a migration that no request reaches"
+			}
+			h.review = onlyNames(f, line, args)
 		}
 		hits = append(hits, h)
 	}
@@ -312,6 +423,9 @@ func (sqlCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding, 
 				line := f.Line(start)
 				args := code[start:loc[1]]
 				if open := strings.IndexByte(code[start:loc[1]], '('); open >= 0 {
+					if fixedExpr(f, start, firstArg(code, start+open)) {
+						continue // only the source code's own text and numbers
+					}
 					args = callArgs(code, start+open)
 				}
 				addHit(f, line, args)
@@ -335,7 +449,7 @@ func (sqlCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding, 
 				if lines == nil {
 					lines = strings.Split(code, "\n")
 				}
-				if !varBuiltDynamicSQL(f.Lang, lines, line, varName) {
+				if !varBuiltDynamicSQL(f.Lang, lines, line, varName) || fixedExpr(f, start, varName) {
 					continue
 				}
 				args := varName
@@ -367,6 +481,14 @@ var (
 	templateLit  = regexp.MustCompile("`[^`]*`")
 	flaskMaxSize = regexp.MustCompile(`MAX_CONTENT_LENGTH`)
 )
+
+// onlyAsked: parts of a log line that say something about a value but not the
+// value: tokens.length, or password ? 'changed' : 'the same'.
+var onlyAsked = regexp.MustCompile(`!{0,2}[\w$.]+\s*\?\s*(?:[^.:?]|$)|[\w$.]+\.length\b|!!?[\w$.]+|\btypeof\s+[\w$.]+`)
+
+// modelTokens: tokens that are counted, those of a language model or of a
+// rate limit, and flags about a value (Boolean(tokens?.id), hasToken).
+var modelTokens = regexp.MustCompile(`(?i)\b[\w$.]*(?:prompt|completion|input|output|max|min|total|cached?|context|reasoning|remaining|estimated|used|budget|num|count)_?tokens?\b[\w$]*|\b[\w$.]*tokens?_?(?:usage|count|cost|limit|budget|credits|per|total|value|config|balance|spent|window|multiplier|type)\w*|\bBoolean\([^()]*\)|\b(?-i:has|is|needs|should|no)(?-i:_|[A-Z])\w*`)
 
 // callArgs returns the text of a call's arguments starting at the opening
 // parenthesis, on the same line or a few after it.
@@ -422,7 +544,7 @@ func (loggingCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findi
 			}
 			outside := stringLit.ReplaceAllString(args, `""`)
 			outside = templateLit.ReplaceAllString(outside, "``")
-			candidate := outside + " " + strings.Join(exprs, " ")
+			candidate := onlyAsked.ReplaceAllString(modelTokens.ReplaceAllString(outside+" "+strings.Join(exprs, " "), " "), " ")
 			sensitive := sensitiveVar.MatchString(candidate) && !onlyMeta(candidate)
 			if !sensitive && bodyDump.MatchString(candidate) && authFile.MatchString(f.Path) {
 				sensitive = true
@@ -500,6 +622,41 @@ func schemaPattern(field string) []langPattern {
 // encryptionHint marks a field definition that is encrypted.
 var encryptionHint = regexp.MustCompile(`(?i)encrypt|cipher|crypt|fernet|vault|kms|@Convert|EncryptedType|sealed`)
 
+var (
+	// ambiguousHealth: fields that trees, servers and machines have as well.
+	ambiguousHealth = regexp.MustCompile(`(?i)health|diagnos|\btani\b|\bdin\b`)
+	modelStart      = regexp.MustCompile(`(?im)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?["` + "`" + `\[]?(?:\w+["` + "`" + `\]]?\.["` + "`" + `\[]?)?(\w+)|^\s*model\s+(\w+)\s*\{|\bSchema::(?:create|table)\(\s*['"](\w+)|\bcreate_table\s*\(?\s*[:"'](\w+)|\b(?:const|let|var)\s+(\w+)\s*=\s*(?:new\s+)?(?:\w+\.)*(?:Schema|define|pgTable|mysqlTable|sqliteTable)\(|\b(?:class|interface|type)\s+(\w+)|\bdefine\(\s*['"](\w+)`)
+	personModel     = regexp.MustCompile(`(?i)user|person|people|patient|member|employee|staff|customer|client|student|profile|account|child|athlete|donor|applicant|candidate|resident|passenger|guest|medical|clinic|appointment|health_?(?:record|data)|examination|hasta|kisi|uye|kullanici|personel|calisan|ogrenci|musteri|sporcu|aday|cocuk|randevu|muayene`)
+	personField     = regexp.MustCompile(`(?i)\b(?:first_?name|last_?name|full_?name|surname|birth_?(?:date|day)|date_?of_?birth|dob|gender|patient_?id|blood_?type|dogum_?tarihi|cinsiyet|soyad\w*|hasta_?id|tckn|kan_?grubu)\b`)
+)
+
+// aboutPeople reports whether the table or model around a field describes
+// people. A field outside any model that vulngo recognises counts.
+func aboutPeople(h codeHit) bool {
+	code := h.file.Code()
+	lines := strings.SplitAfterN(code, "\n", h.line+1)
+	at := 0
+	for _, l := range lines[:min(h.line, len(lines))] {
+		at += len(l)
+	}
+	name, from := "", 0
+	for _, m := range modelStart.FindAllStringSubmatchIndex(code[:at], -1) {
+		for g := 2; g+1 < len(m); g += 2 {
+			if m[g] >= 0 {
+				name, from = code[m[g]:m[g+1]], m[0]
+			}
+		}
+	}
+	if name == "" || personModel.MatchString(name) {
+		return true
+	}
+	end := len(code)
+	if next := modelStart.FindStringIndex(code[at:]); next != nil {
+		end = at + next[0]
+	}
+	return personField.MatchString(code[from:end])
+}
+
 type piiCheck struct{ codeMarker }
 
 // PII finds sensitive personal and card data fields stored in plain text.
@@ -553,7 +710,10 @@ func (piiCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Finding, 
 	findings = append(findings, hitFindings(rulePIICVV, find(cvvField, false), lineEvidence)...)
 	findings = append(findings, hitFindings(rulePIICard, find(cardField, true), lineEvidence)...)
 	findings = append(findings, hitFindings(rulePIIID, find(idField, true), lineEvidence)...)
-	findings = append(findings, hitFindings(rulePIISpecial, find(specialField, false), lineEvidence)...)
+	special := slices.DeleteFunc(find(specialField, false), func(h codeHit) bool {
+		return ambiguousHealth.MatchString(h.file.LineText(h.line)) && !aboutPeople(h)
+	})
+	findings = append(findings, hitFindings(rulePIISpecial, special, lineEvidence)...)
 	return findings, ctx.Err()
 }
 

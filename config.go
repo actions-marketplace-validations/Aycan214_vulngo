@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -26,7 +27,7 @@ type fileConfig struct {
 }
 
 var (
-	configScalars = map[string]bool{"fail-on": true, "min-severity": true, "max-pages": true, "timeout": true, "concurrency": true, "browser": true, "browser-path": true, "browser-pages": true, "consent-test": true, "old-urls": true, "repo": true, "offline": true, "sbom": true, "diff-base": true, "import-sarif": true, "lang": true}
+	configScalars = map[string]bool{"fail-on": true, "min-severity": true, "max-pages": true, "timeout": true, "concurrency": true, "browser": true, "browser-pages": true, "consent-test": true, "old-urls": true, "repo": true, "offline": true, "sbom": true, "diff-base": true, "import-sarif": true, "lang": true}
 	configLists   = map[string]bool{"only": true, "skip": true}
 	ignoreKeys    = map[string]bool{"rule": true, "url": true, "reason": true, "until": true}
 )
@@ -125,6 +126,8 @@ func parseConfig(data []byte) (*fileConfig, error) {
 					return nil, fmt.Errorf("line %d: ignore takes a list of entries (- rule: …)", n)
 				}
 				block = key
+			case key == "browser-path":
+				return nil, fmt.Errorf("line %d: browser-path is not allowed in a config file, because a downloaded project could start a program with it; use --browser-path or VULNGO_BROWSER", n)
 			default:
 				return nil, fmt.Errorf("line %d: unknown setting %q", n, key)
 			}
@@ -265,7 +268,7 @@ func inlineList(v string) ([]string, error) {
 var configFlags = map[string]string{
 	"fail-on": "fail-on", "min-severity": "min-severity", "max-pages": "max-pages",
 	"timeout": "t", "concurrency": "c", "only": "only", "skip": "skip",
-	"browser": "browser", "browser-path": "browser-path", "browser-pages": "browser-pages", "consent-test": "consent-test", "old-urls": "old-urls", "repo": "repo", "offline": "offline", "sbom": "sbom", "diff-base": "diff-base", "import-sarif": "import-sarif", "lang": "lang",
+	"browser": "browser", "browser-pages": "browser-pages", "consent-test": "consent-test", "old-urls": "old-urls", "repo": "repo", "offline": "offline", "sbom": "sbom", "diff-base": "diff-base", "import-sarif": "import-sarif", "lang": "lang",
 }
 
 // applyConfig copies config values into flags the user did not set.
@@ -279,6 +282,9 @@ func applyConfig(fs *flag.FlagSet, cfg *fileConfig) error {
 		name := configFlags[key]
 		if set[name] {
 			return nil // the command line wins
+		}
+		if key == "sbom" && !below(value) {
+			return fmt.Errorf("%s: sbom: %q is outside of this folder; use --sbom for that", cfg.path, value)
 		}
 		if err := fs.Set(name, value); err != nil {
 			return fmt.Errorf("%s: %s: %v", cfg.path, key, err)
@@ -296,4 +302,23 @@ func applyConfig(fs *flag.FlagSet, cfg *fileConfig) error {
 		}
 	}
 	return nil
+}
+
+// below reports whether a file to be written stays in the working directory,
+// also when a folder on the way is a link. The config file may come with a
+// project from somebody else, which must not choose files to overwrite.
+func below(file string) bool {
+	if !filepath.IsLocal(file) {
+		return false
+	}
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	if _, err = root.Stat(filepath.Dir(file)); err != nil {
+		return false
+	}
+	info, err := root.Lstat(file)
+	return errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular()
 }

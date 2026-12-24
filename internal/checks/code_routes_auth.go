@@ -89,65 +89,31 @@ func isBundled(p string) bool {
 // balancedArgs returns the text between the parenthesis at open and its match
 // (strings and template literals are skipped), at most 3000 bytes.
 func balancedArgs(code string, open int) string {
-	depth := 0
-	var quote byte
-	end := min(len(code), open+3000)
-	for i := open; i < end; i++ {
-		c := code[i]
-		if quote != 0 {
-			if c == '\\' {
-				i++
-			} else if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch c {
-		case '\'', '"', '`':
-			quote = c
-		case '(', '[', '{':
-			depth++
-		case ')', ']', '}':
-			depth--
-			if depth == 0 {
-				return code[open+1 : i]
-			}
-		}
+	part := code[open:min(len(code), open+3000)]
+	end := jsClose(part, 0)
+	if end == len(part) && !strings.HasSuffix(part, ")") {
+		return part[1:]
 	}
-	return code[open+1 : end]
+	return part[1 : end-1]
 }
 
 // splitTopLevel splits an argument list at commas outside brackets and
 // strings.
 func splitTopLevel(s string) []string {
 	var out []string
-	depth, start := 0, 0
-	var quote byte
+	start := 0
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if quote != 0 {
-			if c == '\\' {
-				i++
-			} else if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch c {
+		switch s[i] {
 		case '\'', '"', '`':
-			quote = c
+			i = jsSkip(s, i) - 1
 		case '(', '[', '{':
-			depth++
-		case ')', ']', '}':
-			depth--
+			i = jsClose(s, i) - 1
 		case ',':
-			if depth == 0 {
-				out = append(out, strings.TrimSpace(s[start:i]))
-				start = i + 1
-			}
+			out = append(out, strings.TrimSpace(s[start:i]))
+			start = i + 1
 		}
 	}
-	if rest := strings.TrimSpace(s[start:]); rest != "" {
+	if rest := strings.TrimSpace(s[min(start, len(s)):]); rest != "" {
 		out = append(out, rest)
 	}
 	return out

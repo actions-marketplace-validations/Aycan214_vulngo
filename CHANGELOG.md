@@ -4,7 +4,44 @@ All notable changes to vulngo are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); until 1.0, minor versions may
 change flags or report fields.
 
-## [Unreleased]
+## [v0.3.3] — 2026-12-24
+
+### Security
+- `browser-path` in `.vulngo.yml` could start a program that came with the project.
+  Running vulngo in a downloaded folder was enough. The setting is no longer
+  allowed in the file: use `--browser-path` or `VULNGO_BROWSER`.
+- `sbom` in `.vulngo.yml` could overwrite files outside of the project's folder.
+  It now has to stay inside; `--sbom` can still write anywhere.
+- `--diff-base` could start a program named in the git settings of the folder
+  that is scanned (a `filter`). Somebody could have sent you a folder with its
+  `.git` prepared that way; a cloned repository has no such settings. vulngo now
+  switches these filters off, and git fetches nothing while a folder is scanned.
+
+### Fixes
+Every finding in a real Express and React project was compared with its code, and
+the rules that were wrong were then checked on eight other open-source projects.
+
+- `routes.unauthenticated` took the axios calls of an admin panel for routes of a
+  server, and reported a router that protects itself in its own file. It now
+  follows `app.use('/admin', router)` into that file, and respects the order in
+  which `router.use(guard)` is called.
+- Code inside an `if` block was cut off from the lines above it, so request data
+  that was read before the `if` was lost. SQL injection, SSRF, `eval` and path
+  traversal were missed there.
+- SQL, HTML and addresses that can only be made of fixed text and numbers are no
+  longer reported: a table of column names, a chosen `ORDER BY`, a path after
+  a fixed host, `encodeURIComponent(...)`.
+- `secrets.hardcoded` needs key material after `BEGIN PRIVATE KEY`; the
+  placeholder of a form has none. Names (`OPENAI_API_KEY`), keys of texts
+  (`com_ui_api_key_expired`) and passwords of test databases in CI are no secrets.
+- `passwords.weak-hash` knows whose `hash()` is called, and that a SHA-512 before
+  bcrypt only shortens the password. New: `passwords.legacy-hash` (low) for a
+  fast hash that only still recognises old passwords.
+- `injection.nosql` accepts `{ $eq: ... }`, the form that it recommends.
+- `logging.sensitive` no longer takes counted language-model tokens for secrets.
+- `pii.special-category` needs a person: the health of a tree or of a server
+  is not health data.
+- Findings of lower severity could go past the limit of rows per rule.
 
 ## [v0.3.2] — 2026-12-19
 
@@ -328,6 +365,7 @@ Launch Readiness Score (0–100) with a fix for every finding.
   Markdown, JUnit, readiness badge; quality gate (`--fail-on`), baselines,
   `.vulngo.yml` with accepted findings, GitHub step summary.
 
+[v0.3.3]: https://github.com/Aycan214/vulngo/releases/tag/v0.3.3
 [v0.3.2]: https://github.com/Aycan214/vulngo/releases/tag/v0.3.2
 [v0.3.1]: https://github.com/Aycan214/vulngo/releases/tag/v0.3.1
 [v0.3.0]: https://github.com/Aycan214/vulngo/releases/tag/v0.3.0

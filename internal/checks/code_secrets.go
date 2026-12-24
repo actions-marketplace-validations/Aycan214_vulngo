@@ -100,7 +100,7 @@ var secretHints = map[string][]string{
 var allSecretPatterns = append(slices.Clone(secretPatterns), codeSecretPatterns...)
 
 // fakeSecret recognises documentation and test values.
-var fakeSecret = regexp.MustCompile(`(?i)example|xxxx|0{8}|12345678|abcdefgh|dummy|fake|sample|placeholder|your[_-]|redacted|changeme|<[a-z_]+>|\$\{|\{\{|^test[_-]|not[_-]for[_-]prod`)
+var fakeSecret = regexp.MustCompile(`(?i)example|xxxx|0{8}|12345678|abcdefgh|dummy|fake|sample|placeholder|your[_-]|redacted|_masked|sk-my-|\*{4}|changeme|<[a-z_]+>|\$\{|\{\{|^test[_-]|not[_-]for[_-]prod`)
 
 // codeSecret is one secret found in a text.
 type codeSecret struct {
@@ -108,6 +108,20 @@ type codeSecret struct {
 	masked   string
 	severity scanner.Severity
 	offset   int
+}
+
+var (
+	keyBody  = regexp.MustCompile(`^[A-Za-z0-9+/=]{24}`)
+	keyGlue  = regexp.MustCompile(`\\[nr]|[\s"'` + "`" + `+,\\|>-]`)
+	keyExtra = regexp.MustCompile(`(?:Proc-Type|DEK-Info|Version|Comment):[^\n\\]*`)
+)
+
+// hasKeyBody reports whether key material follows a "BEGIN PRIVATE KEY" line,
+// also when it is written as "...\n" or as several strings.
+func hasKeyBody(rest string) bool {
+	rest = keyExtra.ReplaceAllString(rest[:min(len(rest), 400)], "")
+	body := keyGlue.ReplaceAllString(rest, "")
+	return keyBody.MatchString(body) && entropy(body[:24]) > 2.5
 }
 
 // findSecrets returns the provider-format secrets in text.
@@ -121,6 +135,9 @@ func findSecrets(text string, devDB bool) []codeSecret {
 			m := text[loc[0]:loc[1]]
 			if len(loc) >= 4 && loc[2] >= 0 {
 				m = text[loc[2]:loc[3]] // the captured value, without the key name
+			}
+			if p.name == "Private key" && !hasKeyBody(text[loc[1]:]) {
+				continue // the form of a key: a placeholder, or code that builds one
 			}
 			if valid := secretValidators[p.name]; valid != nil && !valid(m) {
 				continue
@@ -162,6 +179,9 @@ func isDevDatabaseURL(raw string) bool {
 	case "localhost", "127.0.0.1", "::1", "0.0.0.0", "db", "database", "postgres", "postgresql", "mysql", "mariadb", "mongo", "mongodb",
 		"redis", "rabbitmq", "host.docker.internal", "pg", "sql", "cache", "queue":
 		return true
+	}
+	if pass, _ := u.User.Password(); !strings.Contains(host, ".") && pass == u.User.Username() {
+		return true // the name of a container, with the password that its image starts with
 	}
 	return strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".test")
 }
@@ -207,6 +227,13 @@ var genericCredential = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:password|passw
 // codeIdentifier matches camelCase, PascalCase and snake_case names.
 var codeIdentifier = regexp.MustCompile(`^(?:[a-z]+(?:[A-Z][a-z]+)+|(?:[A-Z][a-z]+){2,}|[a-z]+(?:_[a-z]+)+)$`)
 
+// nameOnly: the name of a variable (OPENAI_API_KEY) or of a permission
+// (apikeys:import), not a value.
+var nameOnly = regexp.MustCompile(`^(?:[A-Z]+(?:_[A-Z]+)+|[a-z][a-zA-Z-]*(?::[a-z][a-zA-Z-]*)+)$`)
+
+// weakChoice: how a made-up password starts: my_super_secret_key.
+var weakChoice = regexp.MustCompile(`^(?:my|our|the|super|very|top|some|this|dev|local|admin|default|change)_`)
+
 var nonSecretValue = regexp.MustCompile(`(?i)^(?:https?://|/|\./|\$2[aby]?\$|\$argon2|\{|%|#|pk_(?:live|test)_|process\.env|env\(|os\.|getenv)`)
 
 // genericSecret decides whether a name = "value" assignment looks like a
@@ -219,6 +246,8 @@ var (
 	// "$(vault read ...)"), a template placeholder or a Windows %VAR%.
 	shellRef = regexp.MustCompile(`^(?:\$[A-Za-z_{(]|%[A-Za-z_]\w*%$|\{\{|<%)`)
 )
+
+var ciFile = regexp.MustCompile(`(?:^|/)\.github/workflows/|(?:^|/)\.gitlab-ci|(?:^|/)\.circleci/`)
 
 // notACredential reports whether a name = "value" match is something else:
 // a form attribute or a reference to another variable.
@@ -237,10 +266,10 @@ func genericSecret(name, value string) bool {
 		strings.HasSuffix(lname, "label") || strings.HasSuffix(lname, "placeholder") || strings.HasSuffix(lname, "_name") ||
 		strings.HasSuffix(lname, "message") || strings.HasSuffix(lname, "_path") || strings.HasSuffix(lname, "header") ||
 		strings.HasSuffix(lname, "_type") || strings.HasSuffix(lname, "_route") || strings.HasSuffix(lname, "_regex") ||
-		strings.HasSuffix(lname, "policy") || strings.HasSuffix(lname, "_length") || strings.HasSuffix(lname, "_min") || strings.HasSuffix(lname, "_max") {
+		strings.HasSuffix(lname, "suffix") || strings.HasSuffix(lname, "prefix") || strings.HasSuffix(lname, "policy") || strings.HasSuffix(lname, "_length") || strings.HasSuffix(lname, "_min") || strings.HasSuffix(lname, "_max") {
 		return false
 	}
-	if nonSecretValue.MatchString(value) || fakeSecret.MatchString(value) {
+	if nonSecretValue.MatchString(value) || fakeSecret.MatchString(value) || nameOnly.MatchString(value) {
 		return false
 	}
 	for _, r := range value {
@@ -269,6 +298,10 @@ func genericSecret(name, value string) bool {
 	}
 	if digit == 0 && other == 0 && (len(value) < 16 || codeIdentifier.MatchString(value)) {
 		return false // a word or identifier ("Password", "userSecret", "updateMyPassword")
+	}
+	if digit == 0 && upper == 0 && strings.Count(value, "_") >= 2 && strings.Trim(value, "abcdefghijklmnopqrstuvwxyz_") == "" &&
+		secretName.MatchString(value) && !weakChoice.MatchString(value) {
+		return false // the key of a text or an error code: com_ui_api_key_expired
 	}
 	if strings.ContainsAny(value, ".") && digit == 0 && upper == 0 {
 		return false // a dotted identifier such as auth.password.reset
@@ -405,6 +438,9 @@ func (secretsCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findi
 				name, value := code[m[2]:m[3]], code[m[4]:m[5]]
 				// once per file: every file holding the value needs cleaning
 				key := "generic|" + f.Path + "|" + maskSecret(value)
+				if ciFile.MatchString(f.Path) && !strings.ContainsAny(value, "0123456789") {
+					continue // the password of a database that lives for one test run
+				}
 				if !genericSecret(name, value) || seen[key] || notACredential(code, m[2], value) {
 					continue
 				}
@@ -469,7 +505,7 @@ func fileNote(r *codebase.Repo, f *codebase.File) string {
 
 func isTranslationFile(p string) bool {
 	low := strings.ToLower(p)
-	for _, d := range []string{"/locales/", "/locale/", "/lang/", "/i18n/", "/translations/", "/messages/"} {
+	for _, d := range []string{"/locales/", "/locale/", "/lang/", "/i18n/", "/translations/", "/messages/", "/language/", "/languages/"} {
 		if strings.Contains("/"+low, d) {
 			return true
 		}

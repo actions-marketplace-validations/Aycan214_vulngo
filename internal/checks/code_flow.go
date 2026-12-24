@@ -16,7 +16,7 @@ import (
 // userInput matches expressions that carry data from the request (or, in the
 // browser, from the URL and messages), per language.
 var userInput = map[string]*regexp.Regexp{
-	"js":   regexp.MustCompile(`\breq\.(?:query|body|params|headers|cookies|url)\b|\brequest\.(?:query|body|params|url)\b|\bctx\.(?:query|params|request\.body)\b|\bsearchParams\.get\(|\bnew URLSearchParams\(|\blocation\.(?:hash|search|href)\b|\bdocument\.(?:URL|documentURI|referrer|cookie)\b|\bwindow\.name\b|\b(?:event|e|msg|message)\.data\b|\bformData\.get\(|\brouter\.query\b|\buseSearchParams\(`),
+	"js":   regexp.MustCompile(`\breq\.(?:query|body|params|headers|cookies|url)\b|\brequest\.(?:query|body|params|url)\b|\bctx\.(?:query|params|request\.body)\b|\bsearchParams\.get\(|\bnew URLSearchParams\(\s*(?:(?:window|self|globalThis|document|props)\.)?(?:location|useLocation|req|request|ctx|event|url|uri|href|search|query|queryString|hash)\b|\blocation\.(?:hash|search|href)\b|\bdocument\.(?:URL|documentURI|referrer|cookie)\b|\bwindow\.name\b|\b(?:event|e|msg|message)\.data\b|\bformData\.get\(|\brouter\.query\b|\buseSearchParams\(`),
 	"py":   regexp.MustCompile(`\brequest\.(?:args|form|values|json|data|files|cookies|headers|GET|POST|COOKIES|body|query_params|path_params)\b|\brequest\.get_json\(`),
 	"php":  regexp.MustCompile(`\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b|\$_SERVER\[['"](?:HTTP_\w+|QUERY_STRING|REQUEST_URI|PATH_INFO)['"]\]|\$request->(?:input|get|query|post|all|only|route|header|cookie|string|integer)\(|\brequest\(\)->|\brequest\(\s*['"]|\bInput::get\(`),
 	"go":   regexp.MustCompile(`\br\.URL\.Query\(\)|\b(?:r|req)\.(?:FormValue|PostFormValue|Form|PostForm|URL\.Path|URL\.RawQuery)\b|\b(?:r|req)\.Header\.Get\(|\bc\.(?:Query|Param|PostForm|FormValue|DefaultQuery|GetHeader|QueryParam|Params)\(|\bmux\.Vars\(|\bchi\.URLParam\(`),
@@ -51,6 +51,19 @@ var (
 		"java": regexp.MustCompile(`^\s*(?:public|private|protected|internal|static|override|suspend|fun)\b[^;=]*\([^;]*\)\s*(?:[\w<>,. ?]+\s*)?(?:throws [\w, .]+)?\s*\{?\s*$`),
 	}
 )
+
+// jsControl is a JavaScript line that opens a block but no function.
+var jsControl = regexp.MustCompile(`^\s*(?:\}\s*)?(?:else\s+)?(?:if|for|while|switch|catch|with|do)\b`)
+
+// startsFunction reports whether a function begins on this line.
+func startsFunction(lang, line string) bool {
+	pat := funcStartPat[lang]
+	if pat == nil || !pat.MatchString(line) {
+		return false
+	}
+	// if (...) { looks like a method; if (list.some(x => { is a function.
+	return lang != "js" || !jsControl.MatchString(line) || strings.Contains(line, "=>") || strings.Contains(line, "function")
+}
 
 // flowLang maps a file language to the rules above.
 func flowLang(lang string) string {
@@ -135,17 +148,18 @@ func isIdentByte(b byte) bool {
 // line-1) and returns the local variables that hold request data, with the
 // line where each one got it.
 func taintedNames(f *codebase.File, line int) map[string]int {
-	return taintedNamesWith(f, line, inputPattern(f.Lang))
+	return taintedNamesWith(f, line, inputPattern(f.Lang), false)
 }
 
 // paramBinding finds function parameters bound to request data.
 var paramBinding = regexp.MustCompile(`(?:@RequestParam|@PathVariable|@RequestBody|\[From\w+\])[^,)]*?\b([A-Za-z_]\w*)\s*[,)]`)
 
-// taintedNamesWith is taintedNames with a given set of request sources.
-func taintedNamesWith(f *codebase.File, line int, src *regexp.Regexp) map[string]int {
+// taintedNamesWith is taintedNames with a given set of request sources. With
+// stored, what a lookup returns counts as well: user data from the database is
+// still user data for eval and a shell.
+func taintedNamesWith(f *codebase.File, line int, src *regexp.Regexp, stored bool) map[string]int {
 	lang := flowLang(f.Lang)
-	start := funcStartPat[lang]
-	if src == nil || start == nil {
+	if src == nil || funcStartPat[lang] == nil {
 		return nil
 	}
 	lines := strings.Split(f.Code(), "\n")
@@ -154,7 +168,7 @@ func taintedNamesWith(f *codebase.File, line int, src *regexp.Regexp) map[string
 	}
 	from := 0
 	for i := line - 2; i >= 0 && i >= line-120; i-- {
-		if start.MatchString(lines[i]) {
+		if startsFunction(lang, lines[i]) {
 			from = i
 			break
 		}
@@ -162,6 +176,7 @@ func taintedNamesWith(f *codebase.File, line int, src *regexp.Regexp) map[string
 			from = i
 		}
 	}
+	at := lineOffset(f, from+1)
 	tainted := map[string]int{}
 	// Function parameters bound to request data (FastAPI, Spring, ASP.NET).
 	if from < len(lines) {
@@ -173,9 +188,17 @@ func taintedNamesWith(f *codebase.File, line int, src *regexp.Regexp) map[string
 		}
 	}
 	for i := from; i < line-1 && i < len(lines); i++ {
+		pos := at
+		at += len(lines[i]) + 1
 		names, value := assignment(f.Lang, lines[i])
-		if len(names) == 0 {
+		if !stored {
+			value = encodedPart.ReplaceAllString(value, "''")
+		}
+		if len(names) == 0 || isNumeric(value) || !stored && isLookup(value, tainted, src) {
 			continue
+		}
+		if lang == "js" && strings.Contains(value, "?") && fixedExpr(f, pos, strings.TrimRight(value, "; \t\r")) {
+			continue // req.query.x === 'yes' ? '/login' : '/'
 		}
 		origin := 0
 		if src.MatchString(value) {
@@ -192,6 +215,59 @@ func taintedNamesWith(f *codebase.File, line int, src *regexp.Regexp) map[string
 		}
 	}
 	return tainted
+}
+
+var (
+	toNumber = regexp.MustCompile(`^(?:\(int\)\s*|(?:intval|int|float|Number|parseInt|parseFloat|Number\.parse(?:Int|Float)|strconv\.(?:Atoi|Parse(?:Int|Uint|Float|Bool))|Integer\.parseInt|Long\.parseLong)\()`)
+	// encodedPart: text that can't leave its place in an address any more.
+	encodedPart = regexp.MustCompile(`\bencodeURIComponent\([^()]*\)`)
+	// lookup: a value found with the help of the request, not taken from it.
+	lookup = regexp.MustCompile(`^(?:await\s+)?([\w$]+(?:\??\.[\w$]+|\(\))*)\??\.(?:get|find\w*|first|query|queryOne|queryAll|count|has|exists)(?:<[^>\n]*>)?\(`)
+	// indexed: list[req.params.name] is an element of the list.
+	indexed = regexp.MustCompile(`^([\w$]+(?:\??\.[\w$]+)*)\??\.?\[[^\[\]]*\]$`)
+	// awaited: an asynchronous function fetches or makes something. It hands
+	// its argument back only when it checks or converts it.
+	awaited  = regexp.MustCompile(`^await\s+([\w$.?]+)(?:<[^>\n]*>)?\(`)
+	converts = regexp.MustCompile(`(?i)parse|decode|decrypt|saniti|valid|clean|normali|trim|json|body|form|text|resolve|join|build|make|format|render|prepare|replace|all$`)
+	// carrier: receivers whose get() returns the request's own data, and
+	// clients that fetch what the request names.
+	carrier = regexp.MustCompile(`(?i)params|headers|cookies|formdata|searchparams|\breq\b|request|query$|body|_$|lodash|axios|http|client|input|session`)
+)
+
+// isNumeric reports whether a value is turned into a number, which can't
+// carry an attack.
+func isNumeric(value string) bool {
+	value = strings.TrimRight(strings.TrimSpace(value), "; \t\r")
+	loc := toNumber.FindStringIndex(value)
+	if loc == nil {
+		return false
+	}
+	if strings.HasPrefix(value, "(int)") {
+		return !strings.ContainsAny(value, ".+")
+	}
+	return jsClose(value, loc[1]-1) == len(value)
+}
+
+// isLookup reports whether a value is looked up in a list or a database: the
+// request chooses it but doesn't contain it. A get() on request data itself
+// (new URLSearchParams(location.search)) is none.
+func isLookup(value string, tainted map[string]int, src *regexp.Regexp) bool {
+	value = strings.TrimRight(strings.TrimSpace(value), "; \t\r")
+	m := lookup.FindStringSubmatch(value)
+	if m == nil {
+		if m = indexed.FindStringSubmatch(value); m != nil && src.MatchString(m[1]+"[") {
+			return false // $_GET['page']
+		}
+	}
+	if m == nil {
+		m = awaited.FindStringSubmatch(value)
+		return m != nil && !converts.MatchString(m[1]) && !carrier.MatchString(m[1])
+	}
+	if carrier.MatchString(m[1]) {
+		return false
+	}
+	_, own := mentions(m[1], tainted)
+	return !own
 }
 
 // flowFrom reports whether expr (the argument of a dangerous call at line)

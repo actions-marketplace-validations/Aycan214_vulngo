@@ -143,3 +143,58 @@ func TestChangedLines(t *testing.T) {
 		t.Error("an option-like base must be refused")
 	}
 }
+
+// A repository that somebody else has prepared can name programs in its own
+// settings. None of them may start.
+func TestHostileRepository(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := writeTree(t, map[string]string{"a.js": "one\n"})
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	outside := t.TempDir()
+	proof, evil := filepath.Join(outside, "started"), filepath.Join(outside, "evil.sh")
+	for name, text := range map[string]string{
+		filepath.Join(root, "a.js"):           "two\n",
+		filepath.Join(root, ".gitattributes"): "*.js filter=evil diff=evil\n",
+		evil:                                  "#!/bin/sh\necho x >> '" + filepath.ToSlash(proof) + "'\ncat\n",
+	} {
+		if err := os.WriteFile(name, []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, key := range []string{"core.fsmonitor", "diff.external", "diff.evil.command", "diff.evil.textconv", "filter.evil.clean"} {
+		git("config", key, filepath.ToSlash(evil))
+	}
+	// Without the protection git does start it; otherwise this test proves nothing.
+	git("diff", "--name-status", "main")
+	if _, err := os.Stat(proof); err != nil {
+		t.Fatalf("the prepared repository is harmless: %v", err)
+	}
+	if err := os.Remove(proof); err != nil {
+		t.Fatal(err)
+	}
+	for _, more := range [][2]string{{"filter.evil.required", "true"}, {"filter.evil.process", filepath.ToSlash(evil)}} {
+		git("config", more[0], more[1])
+		r, err := Open(context.Background(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed, err := r.ChangedLines(context.Background(), "main")
+		if err != nil || !InRanges(changed["a.js"], 1) {
+			t.Errorf("%s: changed = %v, err = %v", more[0], changed, err)
+		}
+		if _, err := os.Stat(proof); err == nil {
+			t.Fatalf("%s: a program of the repository was started", more[0])
+		}
+	}
+}

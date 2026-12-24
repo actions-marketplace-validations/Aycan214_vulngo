@@ -138,8 +138,10 @@ func TestSQLFlowSeverity(t *testing.T) {
 			"router.get('/users', async (req, res) => {",
 			"  const { sort } = req.query",                                          // 2
 			"  const rows = await db.query(`SELECT * FROM users ORDER BY ${sort}`)", // 3 tainted
-			"  const table = 'users'",
-			"  const all = await db.query(`SELECT * FROM ${table}`)", // 5 constant
+			"  const table = tableOf(req.tenant)",
+			"  const all = await db.query(`SELECT * FROM ${table}`)", // 5 not known
+			"  const fixed = 'users'",
+			"  const safe = await db.query(`SELECT * FROM ${fixed}`)", // 7 constant
 			"})",
 		}, "\n"),
 	})
@@ -152,7 +154,7 @@ func TestSQLFlowSeverity(t *testing.T) {
 			}
 		case 5:
 			if f.Severity != scanner.SeverityMedium || !strings.Contains(f.Evidence, "make sure none") {
-				t.Errorf("query from a constant: %s %q", f.Severity, f.Evidence)
+				t.Errorf("query from a variable: %s %q", f.Severity, f.Evidence)
 			}
 		default:
 			t.Errorf("unexpected %s", f.Location())

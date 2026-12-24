@@ -39,7 +39,7 @@ var (
 	flaskHandler   = regexp.MustCompile(`errorhandler\(\s*(?:500|Exception|HTTPException|InternalServerError)`)
 	stackPatterns  = []langPattern{
 		{jsLangs, regexp.MustCompile(`res\w*\.(?:send|json|status\(\s*\d+\s*\)\.(?:send|json))\([^;\n]*\b(?:err|error|e|ex)\.stack\b`), nil},
-		{jsLangs, regexp.MustCompile(`\bstack\s*:\s*(?:err|error|e|ex)\.stack\b`), nil},
+		{jsLangs, regexp.MustCompile(`\bstack\s*:\s*(?:err|error|e|ex)\.stack\b`), sendsResponse},
 		{[]string{"py"}, regexp.MustCompile(`(?:return|jsonify\(|JsonResponse\(|HttpResponse\(|Response\()[^\n]*traceback\.format_exc\(\)`), nil},
 		{[]string{"php"}, regexp.MustCompile(`(?:echo|print|response\(\)->json\(|json_encode\()[^;\n]*->getTraceAsString\(\)`), nil},
 		{[]string{"java", "kotlin"}, regexp.MustCompile(`\.printStackTrace\(\s*(?:response\.getWriter\(\)|out)\s*\)`), nil},
@@ -250,15 +250,17 @@ var (
 )
 
 var (
-	adminPath = `(?i:/(?:api/)?(?:v\d+/)?(?:admin|dashboard|internal|manage(?:ment)?|panel|yonetim|backoffice|back-office|staff|superuser|moderation|export|backup|impersonate|debug)\b)`
-	authWord  = regexp.MustCompile(`(?i)auth|protect|guard|verify|jwt|passport|session|isadmin|requireadmin|adminonly|checkrole|role|permission|can\(|policy|login|signedin|loggedin|clerk|currentuser|getuser|requireuser|token|acl|ensure|restrict|secure|basicauth`)
-	// route definitions: framework, regexp with the path in group 1 and the
-	// rest of the line in group 2.
+	sendsResponse = regexp.MustCompile(`\bres\w*\.|\breply\.|\bctx\.|\bResponse\b|NextResponse|\.(?:json|send)\(`)
+	adminPath     = `(?i:/(?:api/)?(?:v\d+/)?(?:admin|dashboard|internal|manage(?:ment)?|panel|yonetim|backoffice|back-office|staff|superuser|moderation|export|backup|impersonate|debug)\b)`
+	// adminRoute: an admin path as an Express-style route has it.
+	adminRoute = regexp.MustCompile(`^` + adminPath)
+	authWord   = regexp.MustCompile(`(?i)auth|protect|guard|verify|jwt|passport|session|isadmin|requireadmin|adminonly|checkrole|role|permission|can\(|policy|login|signedin|loggedin|clerk|currentuser|getuser|requireuser|token|acl|ensure|restrict|secure|basicauth`)
+	// route definitions outside JavaScript (see routeGraph): languages,
+	// regexp with the path in group 1 and the rest of the line in group 2.
 	routeDefs = []struct {
 		langs []string
 		re    *regexp.Regexp
 	}{
-		{jsLangs, regexp.MustCompile(`\b(?:app|router|server|api|admin|r|route|fastify|hono)\.(?:get|post|put|patch|delete|all|use|route)\(\s*['"` + "`" + `](` + adminPath + `[^'"` + "`" + `]*)['"` + "`" + `]([^\n]*)`)},
 		{[]string{"go"}, regexp.MustCompile(`\.(?:GET|POST|PUT|PATCH|DELETE|Any|Handle|HandleFunc|Get|Post|Put|Delete|Patch|Group|Route|Mount)\(\s*"(` + adminPath + `[^"]*)"([^\n]*)`)},
 		{[]string{"py"}, regexp.MustCompile(`@\w+\.(?:get|post|put|patch|delete|route|api_route)\(\s*['"](` + adminPath + `[^'"]*)['"]([^\n]*)`)},
 		{[]string{"java", "kotlin"}, regexp.MustCompile(`@(?:Get|Post|Put|Delete|Patch|Request)Mapping\(\s*(?:value\s*=\s*|path\s*=\s*)?"(` + adminPath + `[^"]*)"([^\n]*)`)},
@@ -312,31 +314,49 @@ func (routesCheck) Run(ctx context.Context, t *scanner.Target) ([]scanner.Findin
 	// it trusts it.
 	// Session and passport.initialize() middleware is not authentication.
 	globalAuth := regexp.MustCompile(`\b(?:app|router|r|e|server|api)\.(?:use|Use)\(\s*(?:\w+\.)?\w*(?i:auth|jwt|protect|guard|requirelogin|ensureloggedin|verifytoken|requireuser)\w*`)
+	graph := newRouteGraph(r, custom)
+	for _, f := range r.Source(jsLangs...) {
+		if len(graph.calls[f.Path]) == 0 {
+			continue
+		}
+		// A check further down the file protects routes that are registered
+		// after it, whatever their place in the text: not certain.
+		code := f.Code()
+		laterAuth := globalAuth.MatchString(code) || fileUsesAuth(code, custom)
+		for _, c := range graph.calls[f.Path] {
+			if !adminRoute.MatchString(c.path) {
+				continue
+			}
+			state, open := graph.state(f, c, 4)
+			switch {
+			case state == routeSafe:
+			case len(open) > 0:
+				for _, o := range open {
+					if o.state == routeUnknown || laterAuth {
+						review(o.file, o.line, o.path)
+					} else {
+						add(o.file, o.line, o.path)
+					}
+				}
+			case state == routeUnknown || laterAuth:
+				review(f, f.Line(c.pos), c.path)
+			default:
+				add(f, f.Line(c.pos), c.path)
+			}
+		}
+	}
 	for _, def := range routeDefs {
 		for _, f := range r.Source(def.langs...) {
 			if isBundled(f.Path) {
 				continue
 			}
 			code := f.Code()
-			js := f.Lang == "js" || f.Lang == "ts"
-			fileAuth := globalAuth.MatchString(code) || (js && fileUsesAuth(code, custom))
+			if globalAuth.MatchString(code) {
+				continue
+			}
 			for _, m := range def.re.FindAllStringSubmatchIndex(code, 50) {
 				line := f.Line(m[0])
-				if fileAuth {
-					continue
-				}
-				if js {
-					// The whole call: middleware often sits on the lines
-					// below the path.
-					open := m[0] + strings.IndexByte(code[m[0]:m[2]], '(')
-					protected, unknown := expressRouteAuth(balancedArgs(code, open), custom)
-					switch {
-					case protected:
-					case unknown:
-						review(f, line, code[m[2]:m[3]])
-					default:
-						add(f, line, code[m[2]:m[3]])
-					}
+				if openByNature.MatchString(code[m[2]:m[3]]) {
 					continue
 				}
 				rest := code[m[4]:m[5]]

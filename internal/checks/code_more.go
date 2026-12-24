@@ -48,7 +48,7 @@ var (
 	nosqlReqField  = regexp.MustCompile(`[:,{]\s*req\.(?:body|query)(?:\.[\w$]+|\[\s*['"][\w$-]+['"]\s*\])\s*[,}\n]`)
 	nosqlPyCall    = regexp.MustCompile(`\.(?:find|find_one|update_one|update_many|delete_one|delete_many|count_documents|find_one_and_update)\(\s*\{[^}]{0,300}?request\.(?:json|get_json\(\))`)
 	weakURLCheck   = regexp.MustCompile(`(?i)\b(?:url|uri|href|redirect\w*|target\w*|next\w*|return_?to\w*|return_?url\w*|callback\w*|dest\w*|location)\s*\.\s*(?:includes|indexOf|startsWith|endsWith|contains)\s*\(`)
-	pathLiteralArg = regexp.MustCompile(`^\s*['"` + "`" + `](?:/|//|:|\.|\?|#|https?:?/*)?['"` + "`" + `]\s*\)`)
+	pathLiteralArg = regexp.MustCompile(`^\s*['"` + "`" + `](?:/|//|:|\.|\?|#|\*|https?:?/*|/[\w-][^'"` + "`" + `]*|[a-z][a-z-]*://)?['"` + "`" + `]\s*\)`)
 	allowWord      = regexp.MustCompile(`(?i)allow|trust|white|safe|valid|permit`)
 	serveIndexCall = regexp.MustCompile(`\bserveIndex\s*\(`)
 	nginxAutoindex = regexp.MustCompile(`(?m)^\s*autoindex\s+on\s*;`)
@@ -65,6 +65,10 @@ var (
 	passwordArg    = regexp.MustCompile(`(?i)passw(?:or)?d|\bpwd\b`)
 )
 
+// eqOperator: { $eq: req.body.email } compares with the value even if it is
+// an object, which is the way out that the rule recommends.
+var eqOperator = regexp.MustCompile(`\$eq\s*:\s*req\.[\w$.]+`)
+
 // nosqlHits finds request fields used directly as query filter values.
 func nosqlHits(r *codebase.Repo) []codeHit {
 	var hits []codeHit
@@ -79,7 +83,7 @@ func nosqlHits(r *codebase.Repo) []codeHit {
 			if end < 0 {
 				continue
 			}
-			if m := nosqlReqField.FindStringIndex(code[open : end+1]); m != nil {
+			if m := nosqlReqField.FindStringIndex(eqOperator.ReplaceAllStringFunc(code[open:end+1], func(s string) string { return strings.Repeat(" ", len(s)) })); m != nil {
 				hits = append(hits, codeHit{file: f, line: f.Line(open + m[0] + 1), match: code[open+m[0] : open+m[1]]})
 			}
 		}
@@ -264,7 +268,11 @@ func wrappedWeakHashHits(r *codebase.Repo) []codeHit {
 					if !passwordArg.MatchString(code[m[2]:m[3]]) {
 						continue
 					}
-					hits = append(hits, codeHit{file: f, line: f.Line(m[0]),
+					calls, sure := callsHelper(r, f, code[m[0]:m[2]], name, def.file)
+					if !calls {
+						continue
+					}
+					hits = append(hits, codeHit{file: f, line: f.Line(m[0]), review: !sure,
 						match: fmt.Sprintf("%s() hashes with a fast hash (%s:%d)", name, def.file.Path, def.line)})
 				}
 			}
@@ -273,6 +281,28 @@ func wrappedWeakHashHits(r *codebase.Repo) []codeHit {
 	find(jsLangs, collect(jsLangs, hashFuncJS, fastHashJS))
 	find([]string{"py"}, collect([]string{"py"}, hashFuncPy, fastHashPy))
 	return hits
+}
+
+// callsHelper reports whether a call goes to the helper of that name in def,
+// and whether that is sure: a value handed in as a parameter could be anything.
+// bcrypt.hash() and a hash() of another part of the project are others.
+func callsHelper(r *codebase.Repo, f *codebase.File, call, name string, def *codebase.File) (calls, sure bool) {
+	receiver, _, member := strings.Cut(strings.TrimRight(call, "( "), "."+name)
+	if member && regexp.MustCompile(`(?i)crypt|argon|hasher$`).MatchString(receiver) {
+		return false, false
+	}
+	if f == def || f.Lang == "py" {
+		return true, true
+	}
+	from := name
+	if member {
+		from = receiver
+	}
+	spec := importedFrom(f, from)
+	if spec == "" {
+		return member, false
+	}
+	return (&routeGraph{repo: r}).resolve(f, spec) == def, true
 }
 
 // matchEvidence shows the line and, when the hit carries one, its note.

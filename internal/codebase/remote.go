@@ -258,11 +258,15 @@ func (r *Repo) ChangedLines(ctx context.Context, base string) (map[string][][2]i
 	if strings.HasPrefix(base, "-") || !safeRef.MatchString(base) {
 		return nil, fmt.Errorf("--diff-base: %q is not a branch, tag or commit", base)
 	}
-	args := []string{"diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--relative", "--merge-base", base}
-	out, err := r.Git(ctx, args...)
+	noFilters, err := r.withoutFilters(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("--diff-base %s: %v", base, err)
+	}
+	args := append(noFilters, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--relative")
+	out, err := r.Git(ctx, append(args[:len(args):len(args)], "--merge-base", base)...)
 	if err != nil {
 		// git older than 2.30 has no --merge-base: diff against base itself
-		out, err = r.Git(ctx, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--relative", base)
+		out, err = r.Git(ctx, append(args[:len(args):len(args)], base)...)
 		if err != nil {
 			return nil, fmt.Errorf("--diff-base %s: %v", base, err)
 		}
